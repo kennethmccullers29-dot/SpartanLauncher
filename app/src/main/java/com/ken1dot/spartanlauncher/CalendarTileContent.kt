@@ -1,33 +1,42 @@
 package com.ken1dot.spartanlauncher
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
+/**
+ * Windows Phone 8.1 style calendar tile, on the accent colour.
+ *
+ * - No upcoming event: the short day name and a big date number sit in the bottom-right corner,
+ *   with the tile label ("Calendar") at the bottom-left on the wide size.
+ * - Upcoming event: the event title, location and time fill the top in large text; the date stays
+ *   in the corner. With several upcoming events the tile flips to the next one every 7 seconds.
+ * - Small: just the date number.
+ */
 @Composable
 internal fun CalendarTileContent(date: LocalDate, tileLabel: String, modifier: Modifier = Modifier, active: Boolean = true) {
     val context = LocalContext.current
@@ -46,7 +55,7 @@ internal fun CalendarTileContent(date: LocalDate, tileLabel: String, modifier: M
     val appointments by produceState(emptyList<CalendarAppointment>(), active, revision, providerRevision) {
         if (!active || !allowed) { value = emptyList(); return@produceState }
         while (true) {
-            value = try { loadUpcomingAppointments(context, limit = 20) }
+            value = try { loadUpcomingAppointments(context, limit = CALENDAR_TILE_EVENTS) }
                 catch (_: SecurityException) { emptyList() }
                 catch (_: IllegalArgumentException) { emptyList() }
                 catch (_: android.database.sqlite.SQLiteException) { emptyList() }
@@ -56,6 +65,9 @@ internal fun CalendarTileContent(date: LocalDate, tileLabel: String, modifier: M
     CalendarTileFace(date, tileLabel, appointments, modifier, active)
 }
 
+/** How many upcoming events the tile flips through. */
+private const val CALENDAR_TILE_EVENTS = 3
+
 @Composable
 internal fun CalendarTileFace(
     date: LocalDate,
@@ -64,197 +76,136 @@ internal fun CalendarTileFace(
     modifier: Modifier = Modifier,
     active: Boolean = false
 ) {
-    var index by remember(appointments) { mutableIntStateOf(0) }
-    LaunchedEffect(appointments, active) {
-        if (!active || appointments.size < 2) return@LaunchedEffect
+    val events = appointments.take(CALENDAR_TILE_EVENTS)
+    var index by remember(events) { mutableIntStateOf(0) }
+    LaunchedEffect(events, active) {
+        if (!active || events.size < 2) {
+            index = 0
+            return@LaunchedEffect
+        }
         while (true) {
-            delay(6_000L)
-            index = (index + 1) % appointments.size
+            delay(7_000L)
+            index = (index + 1) % events.size
         }
     }
-    val appointment = appointments.getOrNull(index)
-    val locale = Locale.getDefault()
-    val weekday = date.format(DateTimeFormatter.ofPattern("EEEE", locale))
-    val month = date.format(DateTimeFormatter.ofPattern("MMMM", locale))
+    val event = events.getOrNull(index)
     BoxWithConstraints(modifier.clearAndSetSemantics {
         contentDescription = "$tileLabel, " + date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)) +
-            appointment?.let { ", ${it.title}, ${calendarAppointmentTime(it)}, ${it.location}" }.orEmpty()
+            event?.let { e -> ", ${e.title}, ${calendarAppointmentTime(e)}" +
+                e.location.takeIf { it.isNotBlank() }?.let { ", $it" }.orEmpty() }.orEmpty()
     }) {
-        val small = maxHeight < 80.dp
         val wide = maxWidth > maxHeight * 1.4f
-        val large = maxHeight >= 220.dp
-        val fontScale = LocalDensity.current.fontScale
-        val daySize = ((maxHeight.value - if (small) 8f else if (!wide && appointment != null) 20f + 68f * fontScale else 20f + 36f * fontScale) * .85f / fontScale)
-            .coerceIn(12f, if (large) 116f else 68f)
-        if (wide && !small && !large) {
-            // W10M wide face: day label, up to three "time  title" rows, app name.
-            val h = maxHeight.value; val w = maxWidth.value
-            val text = (h * 0.112f / fontScale).sp
-            val pitch = (h * 0.165f).dp
-            val is24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
-            val zone = java.time.ZoneId.systemDefault()
-            fun dayOf(e: CalendarAppointment) = java.time.Instant.ofEpochMilli(e.start)
-                .atZone(if (e.allDay) java.time.ZoneOffset.UTC else zone).toLocalDate()
-            val first = appointments.firstOrNull()
-            val day = first?.let { dayOf(it) }
-            val rows = appointments.take(3)
-            val dayLabel = when (day) {
-                null -> ""
-                LocalDate.now() -> "Today"
-                LocalDate.now().plusDays(1) -> "Tomorrow"
-                else -> day.format(DateTimeFormatter.ofPattern("EEEE", locale))
+        val small = !wide && maxHeight < 100.dp
+        if (small) {
+            CalendarSmallFace(date)
+            return@BoxWithConstraints
+        }
+        Box(Modifier.fillMaxSize()) {
+            AnimatedContent(
+                targetState = event,
+                transitionSpec = {
+                    (slideInVertically(tween(420)) { it / 3 } + fadeIn(tween(420))) togetherWith
+                        (slideOutVertically(tween(420)) { -it / 3 } + fadeOut(tween(280)))
+                },
+                label = "calendar-event",
+                modifier = Modifier.fillMaxSize()
+            ) { shown ->
+                if (shown != null) CalendarEventLines(shown, wide)
             }
-            val timeFmt = DateTimeFormatter.ofPattern(if (is24) "HH:mm" else "h:mm a", locale)
-            Column(Modifier.fillMaxSize().padding(start = (w * 0.037f).dp, end = (w * 0.03f).dp,
-                top = (h * 0.06f).dp, bottom = (h * 0.06f).dp)) {
-                if (first == null) {
-                    Text("No upcoming events", color = Color.White, fontFamily = MetroRegular,
-                        fontSize = text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                } else {
-                    Text(dayLabel, color = Color.White, fontFamily = MetroRegular, fontSize = text,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.height(pitch))
-                    rows.forEachIndexed { i, e ->
-                        val c = if (i == 0) Color.White else Color.White.copy(alpha = .6f)
-                        Row(Modifier.height(pitch)) {
-                            Text((if (dayOf(e) != day) dayOf(e).format(DateTimeFormatter.ofPattern("EEE ", locale)) else "") + (if (e.allDay) "All day" else java.time.Instant.ofEpochMilli(e.start).atZone(zone).format(timeFmt)),
-                                color = c, fontFamily = MetroRegular, fontSize = text, maxLines = 1,
-                                modifier = Modifier.width((w * 0.29f).dp))
-                            Text(e.title, color = c, fontFamily = MetroRegular, fontSize = text,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                Text(tileLabel, color = Color.White, fontFamily = MetroRegular, fontSize = text,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        } else if (small) {
-            Text(date.dayOfMonth.toString(), color = Color.White, fontFamily = MetroRegular,
-                fontWeight = FontWeight.Light, fontSize = daySize.sp, lineHeight = (daySize * 1.05f).sp,
-                maxLines = 1, modifier = Modifier.align(Alignment.Center))
-        } else if (!wide && !large) {
-            // Medium: no "Calendar" title; weekday over a smaller date number,
-            // the pair centered in the middle of the tile.
-            val mediumDaySize = daySize * 0.65f
-            Box(Modifier.fillMaxSize().padding(8.dp)) {
-                Column(Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center) {
-                    Text(weekday, color = Color.White, fontFamily = MetroRegular,
-                        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    Text(date.dayOfMonth.toString(), color = Color.White, fontFamily = MetroRegular,
-                        fontWeight = FontWeight.Light, fontSize = mediumDaySize.sp,
-                        lineHeight = (mediumDaySize * 1.05f).sp, maxLines = 1)
-                }
-                AnimatedContent(appointment, transitionSpec = { appointmentSlide() },
-                    label = "calendar-appointment",
-                    modifier = Modifier.align(Alignment.BottomCenter)) { event ->
-                    if (event != null) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(event.title, color = Color.White, fontFamily = MetroRegular,
-                            fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        Text(calendarAppointmentTime(event), color = Color.White,
-                            fontFamily = MetroRegular, fontSize = 11.sp, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    }
-                }
-            }
-        } else {
-            Row(Modifier.fillMaxSize().padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                Column(Modifier.fillMaxHeight().then(if (wide) Modifier.weight(.45f) else Modifier.fillMaxWidth()),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(weekday, color = Color.White, fontFamily = MetroRegular,
-                        fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(date.dayOfMonth.toString(), color = Color.White, fontFamily = MetroRegular,
-                        fontWeight = FontWeight.Light, fontSize = daySize.sp,
-                        lineHeight = (daySize * 1.05f).sp, maxLines = 1,
-                        modifier = Modifier.weight(1f))
-                    if (!wide) {
-                        AnimatedContent(appointment, transitionSpec = { appointmentSlide() }, label = "calendar-appointment") { event ->
-                            if (event != null) Column {
-                                Text(event.title, color = Color.White, fontFamily = MetroRegular,
-                                    fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(calendarAppointmentTime(event), color = Color.White,
-                                    fontFamily = MetroRegular, fontSize = 11.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                    Text(tileLabel, color = Color.White, fontFamily = MetroRegular,
-                        fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (wide) {
-                    AnimatedContent(
-                        appointment ?: month,
-                        Modifier.weight(.55f),
-                        transitionSpec = { appointmentSlide() },
-                        label = "calendar-wide"
-                    ) { face ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val event = face as? CalendarAppointment
-                            if (event != null) {
-                                Text(event.title, color = Color.White, fontFamily = MetroRegular,
-                                    fontSize = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(calendarAppointmentTime(event), color = Color.White,
-                                    fontFamily = MetroRegular, fontSize = 12.sp, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis)
-                                if (event.location.isNotBlank()) Text(event.location,
-                                    color = Color.White.copy(alpha = .85f), fontFamily = MetroRegular,
-                                    fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            } else {
-                                Text(month, color = Color.White, fontFamily = MetroRegular,
-                                    fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(date.year.toString(), color = Color.White.copy(alpha = .85f),
-                                    fontFamily = MetroRegular, fontSize = 15.sp)
-                            }
-                        }
-                    }
-                }
-            }
+            if (wide) Text(tileLabel, Modifier.align(Alignment.BottomStart)
+                .padding(start = 10.dp, bottom = 6.dp).fillMaxWidth(.5f),
+                color = Color.White, fontFamily = MetroRegular, fontSize = 12.sp, lineHeight = 14.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            CalendarDateCorner(date, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = 2.dp))
         }
     }
 }
 
-private fun appointmentSlide() =
-    (slideInVertically(tween(420)) { it / 2 } + fadeIn(tween(420))) togetherWith
-        (slideOutVertically(tween(420)) { -it / 2 } + fadeOut(tween(280)))
+/** Title, location and time, in large text across the top of the tile. */
+@Composable
+private fun CalendarEventLines(event: CalendarAppointment, wide: Boolean) {
+    val size = if (wide) 17 else 15
+    Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 6.dp)) {
+        Text(event.title, color = Color.White, fontFamily = MetroRegular, fontWeight = FontWeight.SemiBold,
+            fontSize = size.sp, lineHeight = (size + 3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (event.location.isNotBlank()) Text(event.location, color = Color.White, fontFamily = MetroRegular,
+            fontSize = size.sp, lineHeight = (size + 3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(calendarAppointmentTime(event), color = Color.White, fontFamily = MetroRegular,
+            fontSize = size.sp, lineHeight = (size + 3).sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
 
+/** "Mon 4" in the bottom-right corner, as on the WP 8.1 tile. */
+@Composable
+private fun CalendarDateCorner(date: LocalDate, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.Bottom) {
+        Text(date.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())),
+            Modifier.padding(end = 6.dp, bottom = 6.dp), color = Color.White, fontFamily = MetroRegular,
+            fontSize = 14.sp, lineHeight = 16.sp, maxLines = 1, softWrap = false)
+        Text(date.dayOfMonth.toString(), color = Color.White, fontFamily = MetroRegular,
+            fontSize = 40.sp, lineHeight = 44.sp, maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+private fun CalendarSmallFace(date: LocalDate) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(date.dayOfMonth.toString(), color = Color.White, fontFamily = MetroRegular,
+            fontSize = 30.sp, lineHeight = 32.sp, maxLines = 1, softWrap = false)
+    }
+}
+
+/** "3:00 PM", "All day", or "Tue 3:00 PM" when the event isn't today. */
 internal fun calendarAppointmentTime(event: CalendarAppointment): String {
     val zone = if (event.allDay) java.time.ZoneOffset.UTC else java.time.ZoneId.systemDefault()
     val start = java.time.Instant.ofEpochMilli(event.start).atZone(zone)
     val prefix = if (start.toLocalDate() == LocalDate.now()) "" else
-        start.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())) + " · "
+        start.format(DateTimeFormatter.ofPattern("EEE", Locale.getDefault())) + " "
     return prefix + if (event.allDay) "All day" else
         start.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
 }
 
-@Preview(widthDp = 112, heightDp = 112)
-@Composable
-private fun CalendarTilePreview() {
-    Box(Modifier.fillMaxSize().background(Color(0xFF0078D7))) {
-        CalendarTileFace(LocalDate.of(2026, 10, 28), "Calendar", emptyList(), Modifier.fillMaxSize())
-    }
-}
+private val PreviewAccent = Color(0xFF1BA1E2)
 
-@Preview(widthDp = 240, heightDp = 112)
+private fun previewEvent() = CalendarAppointment("Lunch with Alex", System.currentTimeMillis() + 3_600_000,
+    System.currentTimeMillis() + 7_200_000, false, "Downtown café")
+
+@Preview(widthDp = 240, heightDp = 116)
 @Composable
 private fun WideCalendarTilePreview() {
-    Box(Modifier.fillMaxSize().background(Color(0xFF0078D7))) {
-        CalendarTileFace(LocalDate.now(), "Calendar",
-            listOf(CalendarAppointment("Lunch with Alex", System.currentTimeMillis() + 3600000,
-                System.currentTimeMillis() + 7200000, false, "Downtown café")), Modifier.fillMaxSize())
+    Box(Modifier.fillMaxSize().background(PreviewAccent)) {
+        CalendarTileFace(LocalDate.of(2026, 8, 4), "Calendar", emptyList(), Modifier.fillMaxSize())
     }
 }
 
-@Preview(widthDp = 52, heightDp = 52)
+@Preview(widthDp = 240, heightDp = 116)
 @Composable
-private fun SmallCalendarTilePreview() = CalendarTilePreview()
+private fun WideCalendarEventTilePreview() {
+    Box(Modifier.fillMaxSize().background(PreviewAccent)) {
+        CalendarTileFace(LocalDate.now(), "Calendar", listOf(previewEvent()), Modifier.fillMaxSize())
+    }
+}
 
-@Preview(widthDp = 240, heightDp = 240)
+@Preview(widthDp = 116, heightDp = 116)
 @Composable
-private fun LargeCalendarTilePreview() = CalendarTilePreview()
+private fun MediumCalendarTilePreview() {
+    Box(Modifier.fillMaxSize().background(PreviewAccent)) {
+        CalendarTileFace(LocalDate.of(2026, 8, 1), "Calendar", emptyList(), Modifier.fillMaxSize())
+    }
+}
 
+@Preview(widthDp = 116, heightDp = 116)
+@Composable
+private fun MediumCalendarEventTilePreview() {
+    Box(Modifier.fillMaxSize().background(PreviewAccent)) {
+        CalendarTileFace(LocalDate.now(), "Calendar", listOf(previewEvent()), Modifier.fillMaxSize())
+    }
+}
+
+@Preview(widthDp = 56, heightDp = 56)
+@Composable
+private fun SmallCalendarTilePreview() {
+    Box(Modifier.fillMaxSize().background(PreviewAccent)) {
+        CalendarTileFace(LocalDate.of(2026, 8, 4), "Calendar", emptyList(), Modifier.fillMaxSize())
+    }
+}

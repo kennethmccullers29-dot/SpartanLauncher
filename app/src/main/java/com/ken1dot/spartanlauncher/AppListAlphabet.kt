@@ -33,12 +33,14 @@ internal fun appListCollator(): Comparator<String> {
     }
 }
 
+private val CombiningMarks = Regex("\\p{M}+") // compiled once, not once per app
+
 internal fun appListSection(label: String): String {
     val trimmed = label.trim()
     if (trimmed.isEmpty()) return "#"
     val first = String(Character.toChars(trimmed.codePointAt(0)))
     val folded = Normalizer.normalize(first, Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
+        .replace(CombiningMarks, "")
         .uppercase(Locale.ROOT)
     if (folded.length == 1 && folded[0] in 'A'..'Z') return folded
     if (isHan(trimmed.codePointAt(0))) return pinyinSection(trimmed) ?: "#"
@@ -73,7 +75,7 @@ internal fun appListSectionStarts(sectionSizes: List<Pair<String, Int>>): Map<St
 
 private fun normalizedAppSearch(value: String): String =
     Normalizer.normalize(value.trim(), Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "")
+        .replace(CombiningMarks, "")
         .lowercase(Locale.ROOT)
 
 internal fun matchesAppSearch(label: String, query: String): Boolean =

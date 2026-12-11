@@ -1,0 +1,9 @@
+<!-- MDL2 Icons: EBA6; Scott Dorman, MIT. See assets/mdl2-icons-LICENSE.txt. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="1472" android:viewportHeight="1472">
+    <group android:translateX="-64" android:translateY="224">
+        <path android:fillColor="#FFFFFFFF"
+            android:pathData="M1408 576h64v-128h-64v-256h-1280v640h1280v-256zM1344 256v512h-1152v-512h1152zM896 704v-384h-640v384h640z" />
+    </group>
+</vector>

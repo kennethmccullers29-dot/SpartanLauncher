@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -75,16 +74,10 @@ internal fun TileEditControls(
                         close()
                     }
                     drawPath(pin, Color.Black, style = Stroke(stroke))
-                    // W10M unpin: the pin with a slash through it.
                     drawLine(Color.Black, Offset(size.width * 0.12f, size.height * 0.5f),
                         Offset(size.width * 0.88f, size.height * 0.5f), stroke, StrokeCap.Round)
-                    drawLine(
-                        Color.Black,
-                        Offset(size.width * 0.5f, size.height * 0.65f),
-                        Offset(size.width * 0.5f, size.height * 0.88f),
-                        stroke,
-                        StrokeCap.Round
-                    )
+                    drawLine(Color.Black, Offset(size.width * 0.5f, size.height * 0.65f),
+                        Offset(size.width * 0.5f, size.height * 0.88f), stroke, StrokeCap.Round)
                 }
             }
         }
@@ -145,7 +138,6 @@ private fun TileEditButton(
         Box(
             modifier = Modifier
                 .size(32.dp)
-                // W10M: solid white circle, black glyph.
                 .background(Color.White, CircleShape),
             contentAlignment = Alignment.Center
         ) {

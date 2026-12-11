@@ -18,8 +18,12 @@ import kotlinx.coroutines.flow.asStateFlow
 internal data class TileNotificationPreview(
     val title: String?,
     val text: String,
-    val image: Bitmap?
+    val image: Bitmap?,
+    val messages: List<TilePreviewMessage> = emptyList(),
+    val avatar: Bitmap? = null
 )
+
+internal data class TilePreviewMessage(val sender: String?, val text: String)
 
 internal object LauncherNotificationCounts {
     private data class ActiveNotification(
@@ -90,8 +94,12 @@ internal object LauncherNotificationCounts {
             }
         mutableCounts.value = visible.mapValues { (_, notifications) -> notifications.sumOf { it.count } }
         mutablePreviews.value = visible.mapNotNull { (packageName, notifications) ->
-            notifications.filter { it.preview != null }.maxByOrNull { it.postedAt }
-                ?.preview?.let { packageName to it }
+            val previews = notifications.sortedBy { it.postedAt }.mapNotNull { it.preview }
+            val latest = previews.lastOrNull() ?: return@mapNotNull null
+            val messages = previews.flatMap { it.messages }
+                .distinctBy { it.sender to it.text }
+                .takeLast(5)
+            packageName to latest.copy(messages = messages.ifEmpty { latest.messages })
         }.toMap()
     }
 }
@@ -100,7 +108,8 @@ internal data class MusicTileState(
     val title: String?,
     val artist: String?,
     val artwork: Bitmap?,
-    val playing: Boolean
+    val playing: Boolean,
+    val album: String? = null
 )
 
 internal object LauncherMediaPlayback {
@@ -121,8 +130,9 @@ internal object LauncherMediaPlayback {
             packageName to MusicTileState(
                 title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
                     ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf { it.isNotBlank() },
-                artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
-                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.takeIf { it.isNotBlank() },
+                artist = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.takeIf { it.isNotBlank() }
+                    ?: metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() },
+                album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() },
                 // Media apps may resend identical artwork as a new Bitmap on every update.
                 // Keep the existing image so those updates do not restart the tile's motion.
                 artwork = artwork?.takeUnless { it.isRecycled }?.let { incoming ->

@@ -24,7 +24,6 @@ internal object BingWallpaperAccess {
     var enabled by mutableStateOf(false)
     var revision by mutableIntStateOf(0)
     var loading by mutableStateOf(false)
-    var image by mutableStateOf<ImageBitmap?>(null)
     var credit by mutableStateOf("")
     var error by mutableStateOf<String?>(null)
 }
@@ -40,7 +39,7 @@ internal fun parseBingWallpaper(root: JSONObject): BingWallpaperInfo {
     return BingWallpaperInfo(uri.toString(), item.optString("copyright", "Bing image of the day"))
 }
 
-private fun bingBytes(address: String, limit: Int): ByteArray {
+internal fun bingBytes(address: String, limit: Int): ByteArray {
     val connection = URL(address).openConnection() as HttpURLConnection
     connection.connectTimeout = 15_000
     connection.readTimeout = 15_000

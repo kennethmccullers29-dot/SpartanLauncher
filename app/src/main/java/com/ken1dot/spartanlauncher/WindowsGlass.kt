@@ -29,6 +29,8 @@ internal fun Modifier.windowsGlassTile(
     val acrylic = FluentMaterials.acrylicDefault(isDark = true)
     return this.hazeBlur(input = HazeInput.Backdrop(state), style = acrylic, performanceMode = performanceMode).drawWithContent {
         drawContent()
+        // W10M translucent tiles are the tile colour over the wallpaper, not neutral acrylic.
+        drawRect(outline.copy(alpha = 0.55f))
         val stroke = 1.dp.toPx()
         val inset = stroke
         drawRect(

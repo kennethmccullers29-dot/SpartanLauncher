@@ -298,8 +298,9 @@ internal object AppLanguage {
         val locale = Locale.forLanguageTag(tag)
         Locale.setDefault(locale)
         android.os.LocaleList.setDefault(android.os.LocaleList(locale))
-        val config = Configuration(base.resources.configuration)
-        config.setLocale(locale)
+        // Override only the language. Copying the whole configuration would freeze density, font size
+        // and screen size, so a resolution or zoom change wouldn't reach the launcher until a restart.
+        val config = Configuration().apply { setLocale(locale) }
         return base.createConfigurationContext(config)
     }
 

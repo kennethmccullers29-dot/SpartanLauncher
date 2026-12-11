@@ -38,6 +38,12 @@ internal fun mergeStartFolders(folders: List<StartFolder>, source: String, targe
     return folders.filterNot { it.id == from?.id || it.id == into?.id } + merged
 }
 
+internal fun removeStartFolderMember(folders: List<StartFolder>, member: String): List<StartFolder> =
+    folders.mapNotNull { folder ->
+        if (member !in folder.members) folder else folder.copy(members = folder.members - member)
+            .takeIf { it.members.size >= 2 }
+    }
+
 internal data class FolderGridCell(val column: Int, val row: Int, val columns: Int, val rows: Int)
 
 internal fun folderGridCells(sizes: List<Pair<Int, Int>>, columns: Int = 6): List<FolderGridCell> {

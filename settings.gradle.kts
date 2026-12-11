@@ -17,6 +17,9 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        maven("https://reposilite.kotlin.website/snapshots") {
+            content { includeGroupAndSubgroups("io.github.youndie") }
+        }
         google()
         mavenCentral()
     }

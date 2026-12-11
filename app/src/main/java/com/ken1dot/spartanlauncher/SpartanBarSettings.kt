@@ -39,11 +39,17 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val SPARTAN_BAR_MODE_KEY = "spartan_bar_auto_connect"
+private const val SPARTAN_BAR_BATTERY_PERCENTAGE_KEY = "spartan_bar_battery_percentage"
+private const val SPARTAN_BAR_TRANSPARENT_KEY = "spartan_bar_transparent_background"
+internal const val SPARTAN_BAR_NAV_ACCENT_KEY = "spartan_bar_navigation_accent"
 private const val SPARTAN_BAR_PACKAGE = "com.ken1dot.spartanbar"
 private val BAR_STATE_URI = Uri.parse("content://com.ken1dot.spartanbar.state/overlay")
 
 internal object SpartanBarAccess {
     var autoConnect by mutableStateOf(true)
+    var showBatteryPercentage by mutableStateOf(true)
+    var transparentBackground by mutableStateOf(false)
+    var navigationBarAccent by mutableStateOf(false)
     var enabled by mutableStateOf(false)
     /** Bottom of SpartanBar's top overlays in px (bar, plus call/live strip); 0 = unknown. */
     var insetPx by mutableStateOf(0)
@@ -98,18 +104,37 @@ internal fun sendSpartanBarAppearance(context: Context, color: Int) {
             "$SPARTAN_BAR_PACKAGE.StatusBarAppearanceReceiver"))
         .putExtra("source_package", context.packageName)
         .putExtra("color", color)
-        .putExtra("dark_icons", false))
+        .putExtra("dark_icons", false)
+        .putExtra("show_battery_percentage", SpartanBarAccess.showBatteryPercentage)
+        .putExtra("navigation_bar_accent", SpartanBarAccess.navigationBarAccent)
+        .putExtra("transparent_background", SpartanBarAccess.transparentBackground))
+}
+
+private fun sendBarTransparency(context: Context, enabled: Boolean) {
+    SpartanBarAccess.transparentBackground = enabled
+    context.sendBroadcast(Intent("com.ken1dot.spartanbar.SET_APPEARANCE")
+        .setComponent(android.content.ComponentName(SPARTAN_BAR_PACKAGE,
+            "$SPARTAN_BAR_PACKAGE.StatusBarAppearanceReceiver"))
+        .putExtra("source_package", context.packageName)
+        .putExtra("color", android.graphics.Color.BLACK)
+        .putExtra("transparent_background", enabled))
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-internal fun Modifier.launcherSystemPadding(scrollBehindStatusBar: Boolean = false): Modifier = windowInsetsPadding(
-    if (SpartanBarAccess.enabled && scrollBehindStatusBar)
-        WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-    else if (SpartanBarAccess.enabled)
-        WindowInsets.safeDrawing.union(WindowInsets.statusBarsIgnoringVisibility)
-    else WindowInsets.safeDrawing
-)
+internal fun Modifier.launcherSystemPadding(scrollBehindStatusBar: Boolean = false): Modifier {
+    val safe = WindowInsets.safeDrawing
+    if (!SpartanBarAccess.enabled) return windowInsetsPadding(safe)
+    if (scrollBehindStatusBar) {
+        return windowInsetsPadding(safe.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+    }
+    val statusBars = WindowInsets.statusBarsIgnoringVisibility
+    // Older SpartanBar builds do not report the live activity strip's height.
+    val overlayTop = SpartanBarAccess.insetPx.takeIf { it > 0 } ?: with(LocalDensity.current) {
+        statusBars.getTop(this) + 26.dp.roundToPx()
+    }
+    return windowInsetsPadding(safe.union(statusBars).union(WindowInsets(top = overlayTop)))
+}
 
 /** Start's top clearance belongs inside the scrollable content, so it scrolls away. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -126,11 +151,58 @@ internal fun launcherStartTopSpacing(): Dp = if (SpartanBarAccess.enabled) {
 @Composable
 internal fun SpartanBarSettings(accentColor: Color) {
     val context = LocalContext.current
+    val classic = LocalClassicSettings.current
     Column {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Accent on navigation bar", color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp)
+                Text(if (classic) "Tint the bottom buttons’ background" else "Use the Launcher accent behind the bottom buttons",
+                    color = SettingsSecondary,
+                    fontFamily = MetroRegular, fontSize = 14.sp)
+            }
+            MetroToggle(checked = SpartanBarAccess.navigationBarAccent, onCheckedChange = { enabled ->
+                context.getSharedPreferences("launcher", Context.MODE_PRIVATE).edit()
+                    .putBoolean(SPARTAN_BAR_NAV_ACCENT_KEY, enabled).apply()
+                SpartanBarAccess.navigationBarAccent = enabled
+            })
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Transparent status bar", color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp)
+                Text(if (classic) "Show the app behind the bar" else "Show the app behind SpartanBar’s status bar",
+                    color = SettingsSecondary,
+                    fontFamily = MetroRegular, fontSize = 14.sp)
+            }
+            MetroToggle(
+                checked = SpartanBarAccess.transparentBackground,
+                onCheckedChange = { enabled ->
+                    context.getSharedPreferences("launcher", Context.MODE_PRIVATE).edit()
+                        .putBoolean(SPARTAN_BAR_TRANSPARENT_KEY, enabled).apply()
+                    sendBarTransparency(context, enabled)
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = accentColor, checkedThumbColor = Color.White)
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Show battery percentage", color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp)
+                Text("In SpartanBar’s status bar", color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 14.sp)
+            }
+            MetroToggle(
+                checked = SpartanBarAccess.showBatteryPercentage,
+                onCheckedChange = {
+                    context.getSharedPreferences("launcher", Context.MODE_PRIVATE).edit()
+                        .putBoolean(SPARTAN_BAR_BATTERY_PERCENTAGE_KEY, it).apply()
+                    SpartanBarAccess.showBatteryPercentage = it
+                },
+                colors = SwitchDefaults.colors(checkedTrackColor = accentColor, checkedThumbColor = Color.White)
+            )
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Connect to SpartanBar", color = Color.White, fontFamily = MetroRegular, fontSize = 20.sp)
                 Text(if (SpartanBarAccess.enabled) "Connected · transparent on Start"
+                    else if (classic) "Android status bar is visible"
                     else "Android’s status bar stays visible until SpartanBar is running.",
                     color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 14.sp)
             }

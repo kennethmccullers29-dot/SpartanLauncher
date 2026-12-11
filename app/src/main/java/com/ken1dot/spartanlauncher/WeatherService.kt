@@ -22,6 +22,14 @@ import java.net.URL
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 import java.net.URLEncoder
+import java.time.LocalDate
+
+internal data class WeatherDayForecast(
+    val date: LocalDate,
+    val weatherCode: Int,
+    val high: Int,
+    val low: Int
+)
 
 internal data class WeatherTileState(
     val temperature: Int? = null,
@@ -34,6 +42,7 @@ internal data class WeatherTileState(
     val feelsLike: Int? = null,
     val humidity: Int? = null,
     val wind: Int? = null,
+    val forecast: List<WeatherDayForecast> = emptyList(),
     val units: WeatherUnits = WeatherUnits.Celsius,
     val showBackground: Boolean = true,
     val updatedAt: Long? = null,
@@ -68,7 +77,7 @@ internal suspend fun loadCurrentWeather(
         val url = "https://api.open-meteo.com/v1/forecast" +
             "?latitude=${place.latitude}&longitude=${place.longitude}" +
             "&current=temperature_2m,weather_code,is_day,apparent_temperature,relative_humidity_2m,wind_speed_10m" +
-            "&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto" +
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min&forecast_days=5&timezone=auto" +
             "&temperature_unit=${options.units.apiValue}" +
             "&wind_speed_unit=${if (options.units == WeatherUnits.Fahrenheit) "mph" else "kmh"}"
         parseWeatherResponse(readWeatherJson(url), namedPlace, options)
@@ -206,10 +215,22 @@ internal fun parseWeatherResponse(
 ): WeatherTileState {
     val current = root.getJSONObject("current")
     val daily = root.getJSONObject("daily")
+    val dates = daily.getJSONArray("time")
+    val codes = daily.getJSONArray("weather_code")
+    val highs = daily.getJSONArray("temperature_2m_max")
+    val lows = daily.getJSONArray("temperature_2m_min")
+    val forecast = (0 until minOf(5, dates.length(), codes.length(), highs.length(), lows.length())).map { index ->
+        WeatherDayForecast(
+            date = LocalDate.parse(dates.getString(index)),
+            weatherCode = codes.getInt(index),
+            high = highs.getDouble(index).roundToInt(),
+            low = lows.getDouble(index).roundToInt()
+        )
+    }
     return WeatherTileState(
         temperature = current.getDouble("temperature_2m").roundToInt(),
-        high = daily.getJSONArray("temperature_2m_max").getDouble(0).roundToInt(),
-        low = daily.getJSONArray("temperature_2m_min").getDouble(0).roundToInt(),
+        high = highs.getDouble(0).roundToInt(),
+        low = lows.getDouble(0).roundToInt(),
         condition = weatherCondition(current.getInt("weather_code")),
         weatherCode = current.getInt("weather_code"),
         isDay = current.optInt("is_day", 1) == 1,
@@ -217,6 +238,7 @@ internal fun parseWeatherResponse(
         feelsLike = current.optDouble("apparent_temperature").takeIf { it.isFinite() }?.roundToInt(),
         humidity = current.optInt("relative_humidity_2m", -1).takeIf { it >= 0 },
         wind = current.optDouble("wind_speed_10m").takeIf { it.isFinite() }?.roundToInt(),
+        forecast = forecast,
         units = options.units,
         showBackground = options.showBackground,
         updatedAt = System.currentTimeMillis()

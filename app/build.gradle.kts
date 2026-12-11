@@ -15,8 +15,8 @@ android {
         applicationId = "com.ken1dot.spartanlauncher"
         minSdk = 26
         targetSdk = 37
-        versionCode = 8
-        versionName = "1.7"
+        versionCode = 9
+        versionName = "1.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -44,6 +44,17 @@ android {
                 enable = false
             }
         }
+        // Release-like build for measuring and for daily use: R8 on, debug-signed so it
+        // installs over the debug build and keeps launcher data. Release signing is untouched.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            isProfileable = true
+            optimization {
+                enable = true
+            }
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -56,7 +67,7 @@ android {
 
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
-    implementation(libs.mangotile)
+    implementation(libs.kvadrant.core)
     implementation(libs.fluentui.system.icons)
     implementation(libs.haze)
     implementation(libs.haze.blur)

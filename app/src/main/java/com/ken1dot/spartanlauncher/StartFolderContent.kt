@@ -32,6 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 
+// WP 8.1 framed an open folder with thick light-grey bars above and below.
+private val Wp81FolderBar = Color(0xFFC8C8C8)
+
 internal data class FolderAppChoice(val key: String, val label: String)
 
 @Composable
@@ -78,18 +81,59 @@ internal fun StartFolderEditor(
 @Composable
 internal fun StartFolderMosaic(
     members: List<String>, modifier: Modifier = Modifier,
+    columns: Int = 3, rows: Int = 3,
+    spans: List<Pair<Int, Int>> = List(members.size) { 1 to 1 },
+    labelStrip: Boolean = false,
+    showTiles: Boolean = true,
     icon: @Composable (String, Modifier) -> Unit
 ) {
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val footer = if (maxHeight > 80.dp) 20.dp else 0.dp
-        val shown = members.take(9)
-        FolderTileGrid(
-            List(shown.size) { 1 to 1 },
-            miniature = true,
-            columns = 3,
-            modifier = Modifier.fillMaxSize().padding(4.dp).padding(bottom = footer)
-        ) { index, cell ->
-            icon(shown[index], cell)
+    // WP 8.1: the folder tile is a mini Start screen. A full-bleed grid of cells split by thin dark
+    // lines; each member keeps its own size (small 1 cell, medium 2x2); empty cells stay visible.
+    val placed = remember(members, spans, columns, rows) {
+        // A tile too big for the space left drops to a small square instead of vanishing.
+        val fitted = spans.toMutableList()
+        while (true) {
+            val misfit = folderGridCells(fitted, columns).indexOfFirst { it.row + it.rows > rows }
+            if (misfit < 0 || fitted[misfit] == (1 to 1)) break
+            fitted[misfit] = 1 to 1
+        }
+        folderGridCells(fitted, columns).withIndex().filter { it.value.row + it.value.rows <= rows }
+    }
+    // Which mini tile owns each cell; empty cells own themselves, so lines only split different owners.
+    // WP 8.1 medium/wide folders: cells above, plus one unsplit strip at the bottom for the name.
+    val slots = rows + if (labelStrip) 1 else 0
+    val owner = remember(placed, columns, rows, slots) {
+        IntArray(columns * slots) { if (it >= columns * rows) Int.MIN_VALUE else -1 - it }.also { cells ->
+            placed.forEach { (i, cell) ->
+                for (r in cell.row until cell.row + cell.rows) for (c in cell.column until cell.column + cell.columns)
+                    if (c < columns && r < rows) cells[r * columns + c] = i
+            }
+        }
+    }
+    androidx.compose.ui.layout.Layout(modifier = modifier.fillMaxSize().drawBehind {
+        val line = 1.5.dp.toPx()
+        val lineColor = Color.Black.copy(alpha = 0.45f)
+        val cw = size.width / columns
+        val ch = size.height / slots
+        for (r in 0 until slots) for (c in 1 until columns) if (owner[r * columns + c] != owner[r * columns + c - 1])
+            drawLine(lineColor, androidx.compose.ui.geometry.Offset(c * cw, r * ch), androidx.compose.ui.geometry.Offset(c * cw, (r + 1) * ch), line)
+        for (r in 1 until slots) for (c in 0 until columns) if (owner[r * columns + c] != owner[(r - 1) * columns + c])
+            drawLine(lineColor, androidx.compose.ui.geometry.Offset(c * cw, r * ch), androidx.compose.ui.geometry.Offset((c + 1) * cw, r * ch), line)
+    }, content = { placed.forEach { if (showTiles) icon(members[it.index], Modifier) else Box(Modifier) } }) { measurables, constraints ->
+        val half = (1.5.dp.toPx() / 2f)
+        val cw = constraints.maxWidth / columns.toFloat()
+        val ch = constraints.maxHeight / slots.toFloat()
+        val places = measurables.mapIndexed { i, m ->
+            val cell = placed[i].value
+            m.measure(androidx.compose.ui.unit.Constraints.fixed(
+                (cell.columns * cw - 2 * half).toInt().coerceAtLeast(1),
+                (cell.rows * ch - 2 * half).toInt().coerceAtLeast(1)))
+        }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            places.forEachIndexed { i, p ->
+                val cell = placed[i].value
+                p.place((cell.column * cw + half).toInt(), (cell.row * ch + half).toInt())
+            }
         }
     }
 }
@@ -201,13 +245,13 @@ internal fun StartFolderPanel(
                     modifier = Modifier.widthIn(max = 200.dp)
                         .combinedClickable(onClickLabel = "Rename folder", onClick = { begin() },
                             onLongClickLabel = "Choose apps", onLongClick = onEdit))
-                Box(Modifier.weight(1f).height(8.dp).background(accent))
+                Box(Modifier.weight(1f).height(8.dp).background(Wp81FolderBar))
             }
         }
         FolderTileGrid(sizes, false, Modifier.fillMaxWidth().weight(1f), tile = tile)
         Box(Modifier.fillMaxWidth().height(24.dp).clickable(role = Role.Button, onClick = onClose),
             contentAlignment = Alignment.Center) {
-            Box(Modifier.fillMaxWidth().height(8.dp).background(accent))
+            Box(Modifier.fillMaxWidth().height(8.dp).background(Wp81FolderBar))
         }
     }
 }

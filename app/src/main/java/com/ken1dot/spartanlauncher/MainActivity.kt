@@ -1,6 +1,5 @@
 package com.ken1dot.spartanlauncher
 
-import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Intent
 import android.Manifest
@@ -30,11 +29,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -58,6 +58,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,6 +66,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -104,6 +106,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -119,6 +122,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Alignment
@@ -141,6 +148,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.platform.LocalFocusManager
@@ -151,8 +159,17 @@ import androidx.core.app.ActivityOptionsCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.lifecycleScope
-import com.metrocompose.MetroTheme
-import com.metrocompose.Tile
+import io.github.youndie.kvadrant.theme.KvadrantColors
+import io.github.youndie.kvadrant.theme.KvadrantTheme
+import io.github.youndie.kvadrant.theme.KvadrantTypography
+import io.github.youndie.kvadrant.components.KvadrantTile
+import io.github.youndie.kvadrant.components.KvadrantFlipTile
+import io.github.youndie.kvadrant.components.KvadrantTurnstile
+import io.github.youndie.kvadrant.components.KVADRANT_TURNSTILE_IN_MILLIS
+import io.github.youndie.kvadrant.components.KVADRANT_TURNSTILE_OUT_MILLIS
+import io.github.youndie.kvadrant.components.TileSize as KvadrantTileSize
+import io.github.youndie.kvadrant.foundation.kvadrantLatin
+import io.github.youndie.kvadrant.theme.KvadrantEasing
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -180,7 +197,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.first
+import androidx.compose.ui.graphics.drawscope.clipPath
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -195,44 +215,31 @@ internal data class LauncherApp(
     val activityName: String,
     val icon: androidx.compose.ui.graphics.ImageBitmap,
     val isDefaultDialer: Boolean,
-    val canUninstall: Boolean = false
+    val canUninstall: Boolean = false,
+    val installedAt: Long = 0L,
+    val isSystemApp: Boolean = false
 )
 
 private data class LoadedApps(val apps: List<LauncherApp>, val updatedAt: Map<String, Long>)
 
 private val DefaultAccent = Color(0xFF0050EF) // Cobalt, from the Windows Phone palette.
-private const val START_GRID_COLUMNS = 6
-private const val METRO_EXIT_DURATION = 330
+private const val METRO_EXIT_DURATION = 400
+private const val RECENTLY_ADDED_SECTION = "Recently added"
+private const val ACTION_SPARTANLOCK_UNLOCKED = "com.ken1dot.spartanlock.action.UNLOCKED"
 
-/**
- * Shared Start sheet timeline for per-tile motion (0 entering, 1 rest, 2
- * leaving) plus the tile that was tapped, so each tile can run its own
- * staggered W10M turnstile: on launch tiles swing out top row first with
- * the tapped tile last; on return they swing in bottom row first.
- */
-internal object MetroSheet {
-    var progress: () -> Float = { 1f }
-    var tappedKey by mutableStateOf<String?>(null)
-    var exiting = false
-    var tappedCenter = Offset.Zero
-    // Glass tiles freeze their live blur into a bitmap from finger-down
-    // through the dive and return, so the GPU blur isn't redone per frame.
-    var pressing by mutableStateOf(false)
-    var animating by mutableStateOf(false)
-    val frozen: Boolean get() = pressing || animating
-    // W10M unlock: 0 -> 1 while Start's tiles turnstile in after SpartanLock goes away.
-    val unlock = Animatable(1f)
-}
-private val MetroEnterEasing = CubicBezierEasing(0.1f, 0.9f, 0.2f, 1f)
-// Dive zoom: eases in gently, then accelerates into the tile at the end.
-private val DiveZoomEasing = CubicBezierEasing(0.3f, 0.15f, 0.7f, 0.75f)
-private val MetroExitEasing = CubicBezierEasing(0.55f, 0f, 0.9f, 0.4f)
+internal val MetroEnterEasing = CubicBezierEasing(0.1f, 0.9f, 0.2f, 1f)
+// Dive zoom: fast out, as in the reference (~1.4x by 40% of the exit).
+private val DiveFastZoomEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+// Modern return: black for this long, then the tiles fade in bottom row first.
+internal const val METRO_RETURN_MILLIS = 450
+internal const val METRO_RETURN_HOLD_MILLIS = 150
+internal val MetroExitEasing = CubicBezierEasing(0.55f, 0f, 0.9f, 0.4f)
 
 /**
  * Opens an app. The rect is the tapped tile/row in window coordinates when
  * known, so the launched app can grow out of it.
  */
-private typealias LaunchHandler = (LauncherApp, android.graphics.Rect?) -> Unit
+private typealias LaunchHandler = (LauncherApp) -> Unit
 
 // One interruptible timeline: 0 = entering, 1 = resting, 2 = leaving.
 @Composable
@@ -240,22 +247,26 @@ private fun rememberMetroMotion(
     isExiting: Boolean,
     ready: Boolean = true,
     staggerMillis: Int = 0,
-    entranceDelayMillis: Int = 0
+    homeEntryCount: Int? = null
 ): Animatable<Float, androidx.compose.animation.core.AnimationVector1D> {
     val motion = remember { Animatable(0f) }
     val view = androidx.compose.ui.platform.LocalView.current
-    LaunchedEffect(isExiting, ready) {
+    var previousHomeEntry by remember { mutableIntStateOf(homeEntryCount ?: 0) }
+    var hasStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(isExiting, ready, homeEntryCount) {
+        val returnedHome = hasStarted && previousHomeEntry > 0 &&
+            homeEntryCount != null && homeEntryCount != previousHomeEntry
+        homeEntryCount?.let { previousHomeEntry = it }
+        hasStarted = true
         // Returning home, onResume fires while Samsung's window slide still
         // covers us — and animation time runs anyway, so the entrance used to
         // finish unseen before our window was ever presented. Wait until the
         // window actually holds focus (the visible, interactive one), then
         // play. The timeout keeps this from ever hanging the tiles.
         suspend fun awaitVisible() {
-            if (entranceDelayMillis <= 0) return
             kotlinx.coroutines.withTimeoutOrNull(900) {
                 while (!view.hasWindowFocus()) delay(30)
             }
-            delay(entranceDelayMillis.toLong())
         }
         if (!ready) {
             // No content yet (apps still loading): wait invisibly so the
@@ -267,24 +278,13 @@ private fun rememberMetroMotion(
                 2f,
                 tween(METRO_EXIT_DURATION, staggerMillis, LinearEasing)
             )
-        } else if (motion.value > 1f) {
-            // Coming back from an app: the sheet rises back to rest. This runs
-            // on whole pages only, so it stays smooth.
-            // W10M return: Start comes back from part-way into the dive
-            // (~1.13x, faint) and settles, decelerating.
-            // Start straight away (no focus wait): we're already pre-set
-            // to the zoomed, black state, so nothing flashes at rest.
-            motion.snapTo(1.35f)
-            // ...but One UI only presents our window after its own app
-            // slide, so hold (black, zoomed) until we're actually shown.
-            kotlinx.coroutines.withTimeoutOrNull(700) {
-                while (!view.hasWindowFocus()) delay(16)
-            }
-            motion.animateTo(1f, tween(420, staggerMillis, MetroEnterEasing))
+        } else if (returnedHome || motion.value > 1f) {
+            motion.snapTo(1.18f)
+            motion.animateTo(1f, tween(360, staggerMillis, MetroEnterEasing))
         } else if (motion.value < 1f) {
             motion.snapTo(0f)
             awaitVisible()
-            motion.animateTo(1f, tween(170, staggerMillis, LinearEasing))
+            motion.animateTo(1f, tween(220, staggerMillis, MetroEnterEasing))
         }
     }
     return motion
@@ -293,57 +293,75 @@ private fun rememberMetroMotion(
 
 /**
  * The Windows 10 Mobile app launch: the whole tile grid dives in toward the
- * tapped tile and fades out ("the tiles sort of zoom in and everything fades
- * nicely", build 10149 tour, 1:33). The dive tips in 3D around the tapped
- * tile — the sheet hinges toward it under perspective instead of zooming
- * flat — and returning replays the same motion in reverse, un-tipping back
- * to rest around the tile you launched. Apply to a page root only, with
- * [pivot] at the tapped tile's center when known.
+ * screen center and fades out ("the tiles sort of zoom in and everything fades
+ * nicely", build 10149 tour, 1:33). Per-tile motion still follows the tapped
+ * tile, while the page itself scales from a stable center point.
  */
 private fun Modifier.metroSwivel(
     pivot: Offset = Offset(0.5f, 0.5f),
     tilesAnimate: Boolean = false,
-    exiting: (() -> Boolean)? = null,
+    phase: (() -> LauncherMotionPhase)? = null,
     progress: () -> Float
 ): Modifier = graphicsLayer {
     val value = progress()
-    if (exiting != null && value > 1f && !exiting()) {
+    val currentPhase = phase?.invoke()
+    if (currentPhase == null) {
+        val entering = 1f - MetroEnterEasing.transform(value.coerceIn(0f, 1f))
+        val leaving = FastOutSlowInEasing.transform((value - 1f).coerceIn(0f, 1f))
+        transformOrigin = TransformOrigin(pivot.x, pivot.y)
+        scaleX = 1f + leaving * 0.75f + entering * 0.12f
+        scaleY = scaleX
+        cameraDistance = 14f * density
+        rotationY = (pivot.x - 0.5f) * 2f * (16f * leaving - 5f * entering)
+        rotationX = -(pivot.y - 0.5f) * 2f * (12f * leaving - 4f * entering)
+        alpha = ((1f - entering) * (1f - leaving.pow(1.5f))).coerceIn(0f, 1f)
+        return@graphicsLayer
+    }
+    if (currentPhase == LauncherMotionPhase.Returning && !tilesAnimate) {
         // Returning from an app (All apps): the old path replayed the dive
         // backwards from 35% in, popping the list up at 60% opacity, zoomed
         // and tipped, and holding it there while One UI finished its slide.
         // Instead start invisible and settle out of the tapped row: a small
         // zoom around it that fades in and decelerates flat.
-        val t = ((value - 1f) / 0.35f).coerceIn(0f, 1f)
+        val t = (1f - value).coerceIn(0f, 1f)
         transformOrigin = TransformOrigin(pivot.x, pivot.y)
         val scale = 1f + 0.14f * t
         scaleX = scale; scaleY = scale
         rotationX = 0f; rotationY = 0f
-        alpha = (1f - t).coerceIn(0f, 1f)
+        alpha = value.coerceIn(0f, 1f)
         return@graphicsLayer
     }
     if (tilesAnimate) {
-        // W10M dive (measured from the reference video at 30fps): on launch
-        // the whole Start zooms toward the viewer 1.0 -> ~1.4x, accelerating,
-        // while rows fade out top first (per tile, below); black, then the
-        // app. Returning, Start arrives ~1.2x and settles to 1.0 as it fades
-        // in, decelerating, all within ~170ms.
-        val leaving = (value - 1f).coerceIn(0f, 1f)
-        val entering = 1f - MetroEnterEasing.transform(value.coerceIn(0f, 1f))
+        // W10M dive (measured from the reference videos): on launch the
+        // whole Start zooms around the tapped tile, ~1.4x by 40% and 1.6x at
+        // the end, while the other tiles fade by row (per tile, below) and
+        // the tapped tile stays bright last; black, then the app. Returning
+        // there is no zoom to speak of: black, then tiles fade in bottom up.
+        if (currentPhase == LauncherMotionPhase.Returning) {
+            val t = (1f - value).coerceIn(0f, 1f)
+            transformOrigin = TransformOrigin(pivot.x, pivot.y)
+            val scale = 1f + 0.04f * t
+            scaleX = scale; scaleY = scale
+            alpha = 1f
+            return@graphicsLayer
+        }
+        val leaving = if (currentPhase == LauncherMotionPhase.Exiting) value.coerceIn(0f, 1f) else 0f
+        val entering = if (currentPhase == LauncherMotionPhase.Entering || currentPhase == LauncherMotionPhase.Unlocking)
+            1f - MetroEnterEasing.transform(value.coerceIn(0f, 1f)) else 0f
         // Dive INTO the tapped tile: zoom around its center, so the camera
         // flies at that tile and everything else flies outward and fades.
         transformOrigin = TransformOrigin(pivot.x, pivot.y)
-        val scale = 1f + 0.8f * DiveZoomEasing.transform(leaving) + 0.2f * entering
+        val scale = 1f + 0.6f * DiveFastZoomEasing.transform(leaving) + 0.12f * entering
         scaleX = scale
         scaleY = scale
-        alpha = when {
-            value >= 1.999f -> 0f
-            value > 1f && !MetroSheet.exiting -> (1f - (value - 1f) / 0.35f).coerceIn(0f, 1f)
-            else -> (1f - entering).coerceIn(0f, 1f)
-        }
+        alpha = if (currentPhase == LauncherMotionPhase.Exiting && value >= 1f) 0f
+            else (1f - entering).coerceIn(0f, 1f)
         return@graphicsLayer
     }
-    val entering = 1f - MetroEnterEasing.transform(value.coerceIn(0f, 1f))
-    val leaving = FastOutSlowInEasing.transform((value - 1f).coerceIn(0f, 1f))
+    val leaving = if (currentPhase == LauncherMotionPhase.Exiting)
+        FastOutSlowInEasing.transform(value.coerceIn(0f, 1f)) else 0f
+    val entering = if (currentPhase == LauncherMotionPhase.Entering || currentPhase == LauncherMotionPhase.Unlocking)
+        1f - MetroEnterEasing.transform(value.coerceIn(0f, 1f)) else 0f
     transformOrigin = TransformOrigin(pivot.x, pivot.y)
     val scale = 1f + leaving * 0.75f + entering * 0.12f
     scaleX = scale
@@ -366,9 +384,15 @@ private fun Modifier.metroSwivel(
 /** Branded tiles (Reddit, Discord, ...) stay solid: no wallpaper or glass through them. */
 private fun brandTileAlpha(base: Float, brand: Boolean) = if (brand) 1f else base
 
-private enum class StartStyle(val tileAlpha: Float, val subtitle: String) {
-    Windows10Mobile(0.55f, "Glassy tiles with your background showing through"),
-    WindowsPhone81(1f, "Solid-color tiles")
+private enum class StartStyle(val subtitle: String) {
+    Windows10Mobile("Windows 10 Mobile look: search box in All apps, Settings by category, zoom animations"),
+    WindowsPhone81("Windows Phone 8.1 look: lowercase titles, swipeable Settings, accent letter tiles, turnstile")
+}
+
+private enum class TileTransparencyMode(val tileAlpha: Float, val subtitle: String) {
+    WindowsPhone81(1f, "Your background photo fills every tile; black between tiles. Like Windows Phone 8.1."),
+    Windows10Mobile(0.75f, "Tiles are your accent colour with the photo showing through. Like Windows 10 Mobile."),
+    Off(1f, "Tiles are solid accent and app colours; the photo shows only between tiles.")
 }
 
 internal enum class PeopleTileStyle { WindowsPhone, Windows10Mobile }
@@ -390,6 +414,31 @@ internal object PeopleTileStyles {
     }
 
     private const val KEY = "people_tile_style"
+}
+
+/** Space between Start tiles; independent of the Classic/Modern style. */
+internal enum class TileSpacing(val gapDp: Int, val sideDp: Int, val label: String, val subtitle: String) {
+    // Measured from a WP8.1 Start screenshot: gaps ~1.7% and side margins ~4.5% of the width.
+    WindowsPhone81(7, 18, "Wide (Windows Phone 8.1)", "Wider gaps between tiles and a margin at the screen edges."),
+    Windows10Mobile(4, 8, "Tight (Windows 10 Mobile)", "Thin gaps; tiles run nearly edge to edge.")
+}
+
+internal object TileSpacings {
+    var current by mutableStateOf(TileSpacing.Windows10Mobile)
+
+    fun load(context: android.content.Context) {
+        val saved = context.getSharedPreferences("launcher", android.content.Context.MODE_PRIVATE)
+            .getString(KEY, null)
+        current = TileSpacing.entries.firstOrNull { it.name == saved } ?: TileSpacing.Windows10Mobile
+    }
+
+    fun save(context: android.content.Context, spacing: TileSpacing) {
+        current = spacing
+        context.getSharedPreferences("launcher", android.content.Context.MODE_PRIVATE)
+            .edit().putString(KEY, spacing.name).apply()
+    }
+
+    private const val KEY = "launcher_tile_spacing"
 }
 
 private enum class TileKind(val terms: List<String>) {
@@ -415,7 +464,7 @@ private enum class AppBrand(val color: Color) {
     Discord(Color(0xFF5865F2)),
     Reddit(Color(0xFFFF4500)),
     Instagram(Color(0xFFC13584)),
-    Facebook(Color(0xFF1877F2)),
+    Facebook(Color(0xFF3B5998)),
     Skype(Color(0xFF00AFF0)),
     Teams(Color(0xFF4B53BC)),
     Word(Color(0xFF185ABD)),
@@ -424,21 +473,33 @@ private enum class AppBrand(val color: Color) {
     OneNote(Color(0xFF7719AA)),
     Outlook(Color(0xFF0078D4)),
     Office(Color(0xFFD83B01)),
-    YouTube(Color(0xFFFF0000))
+    YouTube(Color(0xFFFF0000)),
+    SpartanAtlas(Color(0xFF0078D4))
 }
 
 private enum class TileSize(val columns: Int, val rows: Int) {
     Small(1, 1),
     Medium(2, 2),
     Wide(4, 2),
-    // Kept so layouts saved by older builds still parse; Windows 10 Mobile
-    // itself only offers the three sizes above.
+    // Retained for parsing old preferences; presentation and sizing normalize to Kvadrant's three sizes.
     Large(4, 4);
 
     fun next() = when (this) {
         Small -> Medium
         Medium -> Wide
         Wide, Large -> Small
+    }
+
+    fun toKvadrantSize() = when (this) {
+        Small -> KvadrantTileSize.Small
+        Medium -> KvadrantTileSize.Medium
+        Wide, Large -> KvadrantTileSize.Wide
+    }
+
+    fun toGridClass() = when (this) {
+        Small -> TileClass.Small
+        Medium -> TileClass.Medium
+        Wide, Large -> TileClass.Wide
     }
 }
 
@@ -490,7 +551,7 @@ internal fun launchableReloadSkipped(changedPackageNames: List<String>?, hasApps
 internal fun cachedIconValid(cacheWrittenAt: Long, packageUpdatedAt: Long): Boolean =
     cacheWrittenAt > 0L && packageUpdatedAt > 0L && cacheWrittenAt >= packageUpdatedAt
 
-private const val APP_ICON_BATCH_SIZE = 24
+private const val APP_ICON_BATCH_SIZE = 12
 
 private fun appBrandFor(app: LauncherApp): AppBrand? {
     metroSocialBrandFor(app.packageName, app.label)?.let { brand ->
@@ -501,6 +562,7 @@ private fun appBrandFor(app: LauncherApp): AppBrand? {
             MetroSocialBrand.Instagram -> AppBrand.Instagram
             MetroSocialBrand.YouTube -> AppBrand.YouTube
             MetroSocialBrand.Teams -> AppBrand.Teams
+            MetroSocialBrand.SpartanAtlas -> AppBrand.SpartanAtlas
         }
     }
     val identity = "${app.label} ${app.packageName}".lowercase(Locale.ROOT)
@@ -514,6 +576,15 @@ private fun appBrandFor(app: LauncherApp): AppBrand? {
         "onenote" in identity || "one note" in identity -> AppBrand.OneNote
         "outlook" in identity -> AppBrand.Outlook
         "microsoft 365" in identity || "office" in identity -> AppBrand.Office
+        else -> null
+    }
+}
+
+private fun socialNotificationTileStyleFor(app: LauncherApp): SocialNotificationTileStyle? {
+    val identity = "${app.label} ${app.packageName}".lowercase(Locale.ROOT)
+    return when {
+        "com.facebook.orca" in app.packageName || "messenger" in identity -> SocialNotificationTileStyle.Messenger
+        "facebook" in identity -> SocialNotificationTileStyle.Facebook
         else -> null
     }
 }
@@ -537,6 +608,13 @@ private fun LauncherAppIcon(
             contentScale = ContentScale.Fit,
             modifier = modifier
         )
+    } else {
+        Icon(
+            imageVector = FluentIcons.Filled.AppsList,
+            contentDescription = contentDescription,
+            tint = Color.White,
+            modifier = modifier
+        )
     }
 }
 
@@ -556,7 +634,11 @@ private fun tileKindForApp(app: LauncherApp): TileKind {
 class MainActivity : ComponentActivity() {
     private var installedApps by mutableStateOf<List<LauncherApp>>(emptyList())
     private var homeEntryCount by mutableIntStateOf(0)
+    private var homeAnimationEntryCount by mutableIntStateOf(0)
+    private var unlockRequest by mutableIntStateOf(0)
     private var launcherResumed by mutableStateOf(false)
+    private var stoppedSinceHomeEntry = true
+    private var homeTileRefreshJob: Job? = null
     private var pinnedAppIds by mutableStateOf<Set<String>>(emptySet())
     private var pinnedOrder by mutableStateOf<List<String>>(emptyList())
     private var pinnedShortcutApps by mutableStateOf<List<LauncherApp>>(emptyList())
@@ -569,18 +651,21 @@ class MainActivity : ComponentActivity() {
     private var notificationAccessEnabled by mutableStateOf(false)
     private var weatherTileState by mutableStateOf(WeatherTileState())
     private var weatherOptions by mutableStateOf(WeatherPreferences())
+    private var photosPermissionGranted by mutableStateOf(false)
     private var photosTileState by mutableStateOf(
-        PhotosTileState(error = "Tap to allow photo access")
+        PhotosTileState(loading = true) // Quiet until the first refresh decides.
     )
     private var accentColor by mutableStateOf(DefaultAccent)
     private var startStyle by mutableStateOf(StartStyle.Windows10Mobile)
+    private var tileTransparencyMode by mutableStateOf(TileTransparencyMode.Windows10Mobile)
     private var glassEnabled by mutableStateOf(true)
     private var wallpaperImage by mutableStateOf<ImageBitmap?>(null)
     private var wallpaperError by mutableStateOf<String?>(null)
     private var peopleTileState by mutableStateOf(
-        PeopleTileState(error = "Tap to allow access to contacts")
+        PeopleTileState(loading = true)
     )
     private var wallpaperImageUri: Uri? = null
+    private var loadedBingDate: LocalDate? = null
     private var appsLoadJob: Job? = null
     private var packageSequence = 0
     private val pendingAppIcon: ImageBitmap by lazy {
@@ -605,14 +690,18 @@ class MainActivity : ComponentActivity() {
         // Home gesture / button while the launcher is already in front: leave Settings
         // or All apps and show Start.
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
+            if (launcherResumed) homeEntryCount++
             SettingsHome.handler?.invoke()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val unlockFilter = android.content.IntentFilter(Intent.ACTION_USER_PRESENT).apply {
+            addAction(ACTION_SPARTANLOCK_UNLOCKED)
+        }
         androidx.core.content.ContextCompat.registerReceiver(this, unlockReceiver,
-            android.content.IntentFilter(Intent.ACTION_USER_PRESENT), androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            unlockFilter, androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
         locationPermissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { permissions ->
@@ -634,6 +723,7 @@ class MainActivity : ComponentActivity() {
         photosPermissionLauncher = registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { permissions ->
+            photosPermissionGranted = permissions.values.any { it }
             if (permissions.values.any { it }) {
                 refreshPhotos()
             } else {
@@ -648,6 +738,9 @@ class MainActivity : ComponentActivity() {
         val preferences = getSharedPreferences("launcher", MODE_PRIVATE)
         StartFolderStore.load(this)
         SpartanBarAccess.autoConnect = preferences.getBoolean(SPARTAN_BAR_MODE_KEY, true)
+        SpartanBarAccess.showBatteryPercentage = preferences.getBoolean("spartan_bar_battery_percentage", true)
+        SpartanBarAccess.transparentBackground = preferences.getBoolean("spartan_bar_transparent_background", false)
+        SpartanBarAccess.navigationBarAccent = preferences.getBoolean(SPARTAN_BAR_NAV_ACCENT_KEY, false)
         setupComplete = preferences.getBoolean(SETUP_COMPLETE_KEY, false)
         hadTileLayoutBeforeSetup = preferences.getBoolean(
             "setup_keep_existing_layout", preferences.contains(PINNED_APPS_KEY)
@@ -662,14 +755,18 @@ class MainActivity : ComponentActivity() {
         startStyle = preferences.getString(START_STYLE_KEY, null)
             ?.let { savedStyle -> StartStyle.entries.firstOrNull { it.name == savedStyle } }
             ?: StartStyle.Windows10Mobile
+        tileTransparencyMode = preferences.getString(TILE_TRANSPARENCY_KEY, null)
+            ?.let { savedMode -> TileTransparencyMode.entries.firstOrNull { it.name == savedMode } }
+            ?: TileTransparencyMode.Windows10Mobile
         glassEnabled = preferences.getBoolean(GLASS_ENABLED_KEY, true)
         PeopleTileStyles.load(this)
+        TileSpacings.load(this)
+        StartGrid.load(this)
         IconPacks.load(this)
         preferences.getString(WALLPAPER_URI_KEY, null)?.let { value ->
             wallpaperImageUri = runCatching { Uri.parse(value) }.getOrNull()
         }
         BingWallpaperAccess.enabled = preferences.getBoolean(BING_WALLPAPER_ENABLED, false)
-        if (!BingWallpaperAccess.enabled) wallpaperImageUri?.let(::loadWallpaper)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -677,38 +774,51 @@ class MainActivity : ComponentActivity() {
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
-        BootScreen.showOnColdStart(this)
+        BootScreen.showOnColdStart(this, accentColor.toArgb(), startStyle == StartStyle.WindowsPhone81)
         setContent {
-            SpartanBarConnection(launcherResumed && setupComplete)
-            LaunchedEffect(SpartanBarAccess.enabled, launcherResumed, setupComplete) {
+            // Boot screen leaves as soon as Start has its apps (or setup shows), over Start's entrance.
+            LaunchedEffect(appsLoading, setupComplete) {
+                if (!appsLoading || !setupComplete) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    BootScreen.ready()
+                }
+            }
+            SpartanBarConnection(setupComplete)
+            LaunchedEffect(SpartanBarAccess.enabled, setupComplete) {
                 val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
                 controller.systemBarsBehavior =
                     androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                if (SpartanBarAccess.enabled && launcherResumed && setupComplete) {
+                if (SpartanBarAccess.enabled && setupComplete) {
                     controller.hide(androidx.core.view.WindowInsetsCompat.Type.statusBars())
                 } else {
                     controller.show(androidx.core.view.WindowInsetsCompat.Type.statusBars())
                 }
             }
             var handledBingRevision by remember { mutableIntStateOf(BingWallpaperAccess.revision) }
-            LaunchedEffect(BingWallpaperAccess.enabled, BingWallpaperAccess.revision, launcherResumed) {
-                if (BingWallpaperAccess.enabled) {
-                    if (launcherResumed) {
-                        var force = BingWallpaperAccess.revision != handledBingRevision
-                        handledBingRevision = BingWallpaperAccess.revision
-                        while (true) {
-                            refreshBingWallpaper(force)
-                            force = false
-                            delay(60 * 60 * 1000L)
-                        }
-                    }
-                } else {
+            LaunchedEffect(BingWallpaperAccess.enabled) {
+                if (!BingWallpaperAccess.enabled) {
                     wallpaperLoadJob?.cancel()
+                    loadedBingDate = null
                     BingWallpaperAccess.loading = false
                     wallpaperImageUri?.let(::loadWallpaper) ?: run { wallpaperImage = null }
                 }
             }
-            MetroTheme(accent = accentColor, dark = true) {
+            LaunchedEffect(BingWallpaperAccess.enabled, BingWallpaperAccess.revision, launcherResumed) {
+                if (BingWallpaperAccess.enabled && launcherResumed) {
+                    var force = BingWallpaperAccess.revision != handledBingRevision
+                    handledBingRevision = BingWallpaperAccess.revision
+                    while (true) {
+                        refreshBingWallpaper(force)
+                        force = false
+                        delay(60 * 60 * 1000L)
+                    }
+                }
+            }
+            KvadrantTheme(
+                colors = KvadrantColors.dark().copy(accent = accentColor),
+                typography = KvadrantTypography.default(kvadrantLatin()),
+                remastered = true,
+            ) {
                 CompositionLocalProvider(
                     LocalTextStyle provides LocalTextStyle.current.merge(
                         TextStyle(fontFamily = MetroRegular)
@@ -721,6 +831,8 @@ class MainActivity : ComponentActivity() {
                     pinnedShortcutApps = pinnedShortcutApps,
                     launcherResumed = launcherResumed,
                     homeEntryCount = homeEntryCount,
+                    homeAnimationEntryCount = homeAnimationEntryCount,
+                    unlockRequest = unlockRequest,
                     appsLoading = appsLoading,
                     pinnedAppIds = pinnedAppIds,
                     pinnedOrder = pinnedOrder,
@@ -732,9 +844,11 @@ class MainActivity : ComponentActivity() {
                     onRefreshWeather = ::requestWeather,
                     onUninstallApp = ::requestUninstall,
                     photosTileState = photosTileState,
+                    photosPermissionGranted = photosPermissionGranted,
                     peopleTileState = peopleTileState,
                     accentColor = accentColor,
                     startStyle = startStyle,
+                    tileTransparencyMode = tileTransparencyMode,
                     glassEnabled = glassEnabled,
                     wallpaperImage = wallpaperImage,
                     wallpaperError = wallpaperError,
@@ -744,8 +858,10 @@ class MainActivity : ComponentActivity() {
                         )
                     },
                     onClearWallpaper = ::clearLauncherWallpaper,
+                    onSetWallpaperFile = ::setWallpaperFile,
                     onSelectAccent = ::selectAccent,
                     onSelectStartStyle = ::selectStartStyle,
+                    onSelectTileTransparency = ::selectTileTransparency,
                     onGlassEnabledChange = ::selectGlassEnabled,
                     onRequestContacts = ::requestContacts,
                     onRequestPhotos = ::requestPhotos,
@@ -769,23 +885,36 @@ class MainActivity : ComponentActivity() {
 
     private val unlockReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
-            if (intent.action == Intent.ACTION_USER_PRESENT) playUnlockEntrance()
+            when (intent.action) {
+                Intent.ACTION_USER_PRESENT -> {
+                    if (!launcherResumed) skipNextHomeAnimation = true
+                    playUnlockEntrance()
+                }
+                ACTION_SPARTANLOCK_UNLOCKED -> {
+                    if (!launcherResumed) skipNextHomeAnimation = true
+                    playUnlockEntrance()
+                }
+            }
         }
     }
 
     /** SpartanLock hides on USER_PRESENT too, so Start animates in as the lock goes. */
     private var unlockPending = false
     private var unlockTimeout: Job? = null
+    private var skipNextHomeAnimation = false
+    private var lastUnlockEntranceAt = 0L
     private fun playUnlockEntrance() {
         if (!setupComplete) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastUnlockEntranceAt != 0L && now - lastUnlockEntranceAt < 1500L) return
+        lastUnlockEntranceAt = now
         unlockPending = true
-        lifecycleScope.launch { MetroSheet.unlock.snapTo(0f) }
         if (window.decorView.hasWindowFocus() && launcherResumed) startUnlockAnimation()
         unlockTimeout?.cancel()
         // Unlocked straight into another app: don't leave Start hidden.
         unlockTimeout = lifecycleScope.launch {
             delay(4000)
-            if (unlockPending) { unlockPending = false; MetroSheet.unlock.snapTo(1f) }
+            if (unlockPending) unlockPending = false
         }
     }
 
@@ -793,11 +922,7 @@ class MainActivity : ComponentActivity() {
         if (!unlockPending) return
         unlockPending = false
         unlockTimeout?.cancel()
-        lifecycleScope.launch {
-            // One UI presents the window a frame or two after focus.
-            delay(80)
-            MetroSheet.unlock.animateTo(1f, tween(1150, easing = LinearEasing))
-        }
+        unlockRequest++
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -809,49 +934,70 @@ class MainActivity : ComponentActivity() {
         CarrierName.register(this)
         super.onResume()
         launcherResumed = true
-        refreshPinnedShortcuts()
-        CalendarAccess.revision++
         homeEntryCount++
-        if (weatherOptions.place != null || hasLocationPermission()) refreshWeather()
-        if (hasContactsPermission()) {
-            refreshPeopleContacts()
-        } else {
-            peopleTileState = PeopleTileState(error = "Tap to allow access to contacts")
+        if (!skipNextHomeAnimation && stoppedSinceHomeEntry) homeAnimationEntryCount++
+        skipNextHomeAnimation = false
+        stoppedSinceHomeEntry = false
+        homeTileRefreshJob?.cancel()
+        homeTileRefreshJob = lifecycleScope.launch {
+            if (installedApps.isEmpty()) {
+                // Cold start: live tiles (contacts, photos, weather) wait until Start has entered,
+                // so their loading doesn't compete with the app list and the entrance.
+                androidx.compose.runtime.snapshotFlow { appsLoading }.first { !it }
+                delay(900)
+            } else {
+                // Keep Binder reads and live tile changes out of the warm Home transition.
+                kotlinx.coroutines.withTimeoutOrNull(600) {
+                    while (!window.decorView.hasWindowFocus()) delay(30)
+                }
+                delay(550)
+            }
+            refreshHomeTiles()
         }
-        if (hasPhotosPermission()) {
-            refreshPhotos()
-        } else {
-            photosTileState = PhotosTileState(error = "Tap to allow photo access")
-        }
-        notificationAccessEnabled =
-            packageName in NotificationManagerCompat.getEnabledListenerPackages(this)
-        LauncherNotificationListener.refresh(this)
         appsLoadJob?.cancel()
         appsLoadJob = lifecycleScope.launch {
+            // Cold start: show the last known app list at once, then rescan after Start has entered.
+            var fromSnapshot = false
+            if (installedApps.isEmpty()) {
+                withContext(Dispatchers.IO) { loadAppSnapshot() }?.let { snapshot ->
+                    restorePins(snapshot.apps)
+                    installedApps = snapshot.apps
+                    appUpdatedAt = snapshot.updatedAt
+                    appsLoading = false
+                    reportFullyDrawn() // "Fully drawn" in logcat: Start can enter.
+                    fromSnapshot = true
+                    delay(1_500)
+                }
+            }
             val sequence = packageSequence
             val changed = withContext(Dispatchers.IO) { readChangedPackages(sequence) }
             val changedNames = changed?.second
             if (changed != null && changed.second.isEmpty()) packageSequence = changed.first
-            if (launchableReloadSkipped(changedNames, installedApps.isNotEmpty())) {
+            if (!fromSnapshot && launchableReloadSkipped(changedNames, installedApps.isNotEmpty())) {
                 appsLoading = false
                 return@launch
             }
-            if (installedApps.isEmpty()) appsLoading = true
             val previousApps = installedApps
             val previousUpdatedAt = appUpdatedAt
-            val preview = withContext(Dispatchers.IO) {
+            val coldStart = previousApps.isEmpty()
+            if (coldStart) appsLoading = true
+            val preview = if (coldStart || fromSnapshot) null else withContext(Dispatchers.IO) {
                 loadLaunchableApps(previousApps, previousUpdatedAt, decodeIcons = false)
             }
-            restorePins(preview.apps)
-            installedApps = preview.apps
-            appUpdatedAt = preview.updatedAt
-            appsLoading = false
             val loaded = withContext(Dispatchers.IO) {
-                loadLaunchableApps(preview.apps, preview.updatedAt, decodeIcons = true)
+                loadLaunchableApps(
+                    preview?.apps ?: previousApps,
+                    preview?.updatedAt ?: previousUpdatedAt,
+                    decodeIcons = true
+                )
             }
             if (coroutineContext[Job]?.isActive == false) return@launch
+            restorePins(loaded.apps)
             installedApps = loaded.apps
             appUpdatedAt = loaded.updatedAt
+            appsLoading = false
+            if (coldStart) reportFullyDrawn() // "Fully drawn" in logcat: Start can enter.
+            withContext(Dispatchers.IO) { saveAppSnapshot(loaded) }
             val latestSequence = withContext(Dispatchers.IO) { readCurrentPackageSequence() }
             if (coroutineContext[Job]?.isActive != false && latestSequence != null) {
                 packageSequence = latestSequence
@@ -859,14 +1005,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshHomeTiles() {
+        refreshPinnedShortcuts()
+        CalendarAccess.revision++
+        if (weatherOptions.place != null || hasLocationPermission()) refreshWeather()
+        if (hasContactsPermission()) {
+            refreshPeopleContacts()
+        } else {
+            peopleTileState = PeopleTileState(error = "Tap to allow access to contacts")
+        }
+        photosPermissionGranted = hasPhotosPermission()
+        if (photosPermissionGranted) {
+            refreshPhotos()
+        } else {
+            photosTileState = PhotosTileState(error = "Tap to allow photo access")
+        }
+        notificationAccessEnabled =
+            "com.ken1dot.spartanbar" in NotificationManagerCompat.getEnabledListenerPackages(this)
+        LauncherNotificationListener.refresh(this)
+    }
+
     override fun onPause() {
         launcherResumed = false
+        homeTileRefreshJob?.cancel()
         currentFocus?.let { v ->
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                 ?.hideSoftInputFromWindow(v.windowToken, 0)
             v.clearFocus()
         }
         super.onPause()
+    }
+
+    override fun onStop() {
+        stoppedSinceHomeEntry = true
+        super.onStop()
     }
 
     private fun finishSetup(language: String) {
@@ -892,6 +1064,7 @@ class MainActivity : ComponentActivity() {
             .putBoolean(SETUP_COMPLETE_KEY, true).apply()
         setupComplete = true
         homeEntryCount++
+        homeAnimationEntryCount++
     }
 
     private fun refreshPinnedShortcuts() {
@@ -1057,15 +1230,57 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun appSnapshotFile() = java.io.File(filesDir, "app-list-v1.tsv")
+
+    private fun saveAppSnapshot(loaded: LoadedApps) {
+        val entries = loaded.apps.filter { it.pinKey() != BUILTIN_WEATHER_KEY }.map { app ->
+            AppSnapshotEntry(app.packageName, app.activityName, app.label, app.installedAt,
+                loaded.updatedAt[app.pinKey()] ?: 0L, app.isSystemApp, app.canUninstall, app.isDefaultDialer)
+        }
+        runCatching {
+            val temp = java.io.File(filesDir, "app-list-v1.tmp")
+            temp.writeText(encodeAppSnapshot(entries))
+            temp.renameTo(appSnapshotFile())
+        }
+    }
+
+    /** The last scan's list with icons from the icon cache; no per-app PackageManager calls. */
+    private suspend fun loadAppSnapshot(): LoadedApps? {
+        val entries = runCatching { decodeAppSnapshot(appSnapshotFile().readText()) }.getOrNull()
+        if (entries.isNullOrEmpty()) return null
+        val apps = coroutineScope {
+            entries.chunked(APP_ICON_BATCH_SIZE * 4).flatMap { batch ->
+                batch.map { e ->
+                    async {
+                        val key = "${e.packageName}/${e.activityName}"
+                        val icon = (if (IconPacks.current.isNotEmpty())
+                            IconPacks.iconFor(this@MainActivity, e.packageName, e.activityName) else null)
+                            ?: loadCachedAppIcon(key, e.updatedAt) ?: pendingAppIcon
+                        LauncherApp(e.label, e.packageName, e.activityName, icon, e.isDefaultDialer,
+                            e.canUninstall, e.installedAt, e.isSystemApp)
+                    }
+                }.awaitAll()
+            }
+        }
+        val weatherTile = LauncherApp(
+            label = "Weather", packageName = BUILTIN_WEATHER_PACKAGE, activityName = BUILTIN_WEATHER_ACTIVITY,
+            icon = runCatching {
+                packageManager.getApplicationIcon(packageName).toBitmap(width = 96, height = 96).asImageBitmap()
+            }.getOrElse { pendingAppIcon },
+            isDefaultDialer = false
+        )
+        return LoadedApps(apps + weatherTile, entries.associate { "${it.packageName}/${it.activityName}" to it.updatedAt })
+    }
+
     private suspend fun loadLaunchableApps(
         previousApps: List<LauncherApp>,
         previousUpdatedAt: Map<String, Long>,
         decodeIcons: Boolean
     ): LoadedApps {
         val previousByKey = previousApps.associateBy { it.pinKey() }
-        val packageUpdatedAt = if (decodeIcons) {
+        val packageInfoByName = if (decodeIcons) {
             packageManager.getInstalledPackages(0)
-                .associate { it.packageName to it.lastUpdateTime }
+                .associateBy { it.packageName }
         } else {
             emptyMap()
         }
@@ -1082,9 +1297,12 @@ class MainActivity : ComponentActivity() {
                     async {
                         val label = activity.loadLabel(packageManager).toString()
                         val key = "${activity.packageName}/${activity.name}"
-                        val updated = if (decodeIcons) packageUpdatedAt[activity.packageName] ?: 0L
-                            else previousUpdatedAt[key] ?: 0L
+                        val packageInfo = packageInfoByName[activity.packageName]
                         val previous = previousByKey[key]
+                        val updated = if (decodeIcons) packageInfo?.lastUpdateTime ?: 0L
+                            else previousUpdatedAt[key] ?: 0L
+                        val installedAt = if (decodeIcons) packageInfo?.firstInstallTime ?: 0L
+                            else previous?.installedAt ?: 0L
                         val icon = when {
                             !decodeIcons -> previous?.icon ?: pendingAppIcon
                             IconPacks.current.isNotEmpty() -> IconPacks.iconFor(this@MainActivity, activity.packageName, activity.name)
@@ -1105,6 +1323,8 @@ class MainActivity : ComponentActivity() {
                                 activityName = activity.name,
                                 icon = icon,
                                 isDefaultDialer = activity.packageName == defaultDialerPackage,
+                                installedAt = installedAt,
+                                isSystemApp = activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM != 0,
                                 canUninstall = activity.packageName != packageName &&
                                     (activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM == 0 ||
                                         activity.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0)
@@ -1118,7 +1338,7 @@ class MainActivity : ComponentActivity() {
         val launchableApps = loaded.map { it.third }
             .distinctBy { it.packageName to it.activityName }
             .sortedBy { it.label.lowercase(Locale.getDefault()) }
-        val selfUpdatedAt = if (decodeIcons) packageUpdatedAt[packageName] ?: 0L
+        val selfUpdatedAt = if (decodeIcons) packageInfoByName[packageName]?.lastUpdateTime ?: 0L
             else previousUpdatedAt[BUILTIN_WEATHER_KEY] ?: 0L
         updatedAt[BUILTIN_WEATHER_KEY] = selfUpdatedAt
         val previousWeather = previousByKey[BUILTIN_WEATHER_KEY]
@@ -1140,31 +1360,17 @@ class MainActivity : ComponentActivity() {
         return LoadedApps(launchableApps + weatherTile, updatedAt)
     }
 
-    private fun launchApp(app: LauncherApp, sourceRect: android.graphics.Rect? = null) {
+    private fun launchApp(app: LauncherApp) {
         if (app.pinKey() == BUILTIN_WEATHER_KEY) {
             requestWeather()
             return
         }
-        // Ask for the app to grow out of the tapped tile, the way Windows 10
-        // Mobile dives into it. Some systems ignore this (Android 15+
-        // dropped custom launch animations for apps targeting recent SDKs,
-        // and Samsung plays its own transition); there, the tile dive on our
-        // side carries the effect and this is simply unused. Launches
-        // without a source (folder children) fall back to the fade pair.
-        // W10M: the app materializes full-screen at the end of the dive
-        // (not Android's grow-from-tile), so always use the dive pair.
-        // One UI ignores makeScaleUpAnimation (its card slide played instead,
-        // verified by screenrecord); the pending override is honored, so the
-        // app materializes at the end of our dive into the tile.
-        val options = if (sourceRect != null && !sourceRect.isEmpty) {
-            ActivityOptions.makeClipRevealAnimation(
-                window.decorView, sourceRect.left, sourceRect.top,
-                sourceRect.width(), sourceRect.height()
-            ).toBundle()
-        } else w10mLaunchOptions()
+        // The Start sheet supplies the tile-centered dive; the app window
+        // fades in without a second clip-reveal origin.
+        val options = w10mLaunchOptions()
         if (app.packageName == PinnedShortcutStore.PACKAGE) {
             PinnedShortcutStore.launch(this, app.pinKey(), options)
-            if (sourceRect == null) applyW10mOpenTransition()
+            applyW10mOpenTransition()
             return
         }
         startActivity(
@@ -1174,7 +1380,7 @@ class MainActivity : ComponentActivity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
             options
         )
-        if (sourceRect == null) applyW10mOpenTransition()
+        applyW10mOpenTransition()
     }
 
     /**
@@ -1188,7 +1394,7 @@ class MainActivity : ComponentActivity() {
         // overrideActivityTransition only styles transitions *into this*
         // activity; for the app we just started, the pending override is
         // the one that applies (otherwise Samsung's card slide plays).
-        overridePendingTransition(R.anim.w10m_app_enter, R.anim.w10m_app_exit)
+        overridePendingTransition(appEnterAnim(), R.anim.w10m_app_exit)
     }
 
     /**
@@ -1198,8 +1404,11 @@ class MainActivity : ComponentActivity() {
      */
     private fun w10mLaunchOptions(): Bundle? =
         ActivityOptionsCompat.makeCustomAnimation(
-            this, R.anim.w10m_app_enter, R.anim.w10m_app_exit
+            this, appEnterAnim(), R.anim.w10m_app_exit
         ).toBundle()
+
+    private fun appEnterAnim(): Int =
+        if (startStyle == StartStyle.WindowsPhone81) R.anim.classic_app_enter else R.anim.w10m_app_enter
 
     private fun requestWeather() {
         if (weatherOptions.place != null || hasLocationPermission()) {
@@ -1278,7 +1487,9 @@ class MainActivity : ComponentActivity() {
     private fun refreshPeopleContacts() {
         peopleLoadJob?.cancel()
         peopleLoadJob = lifecycleScope.launch {
-            peopleTileState = peopleTileState.copy(loading = true, error = null)
+            if (peopleTileState.contacts.isEmpty()) {
+                peopleTileState = peopleTileState.copy(loading = true, error = null)
+            }
             try {
                 peopleTileState = loadPeopleContacts(this@MainActivity)
             } catch (exception: SecurityException) {
@@ -1347,32 +1558,52 @@ class MainActivity : ComponentActivity() {
             wallpaperError = "Could not save access to that photo"
             return
         }
+        val wasUsingBing = BingWallpaperAccess.enabled
         wallpaperImageUri = uri
         BingWallpaperAccess.enabled = false
         getSharedPreferences("launcher", MODE_PRIVATE).edit()
             .putBoolean(BING_WALLPAPER_ENABLED, false)
             .putString(WALLPAPER_URI_KEY, uri.toString())
             .apply()
-        loadWallpaper(uri)
+        if (!wasUsingBing) loadWallpaper(uri)
+    }
+
+    /** A background saved inside the launcher (the classic backgrounds album). */
+    private fun setWallpaperFile(file: java.io.File) {
+        val uri = Uri.fromFile(file)
+        val wasUsingBing = BingWallpaperAccess.enabled
+        wallpaperImageUri = uri
+        BingWallpaperAccess.enabled = false
+        getSharedPreferences("launcher", MODE_PRIVATE).edit()
+            .putBoolean(BING_WALLPAPER_ENABLED, false)
+            .putString(WALLPAPER_URI_KEY, uri.toString())
+            .apply()
+        if (!wasUsingBing) loadWallpaper(uri)
     }
 
     private fun refreshBingWallpaper(force: Boolean) {
         if (!BingWallpaperAccess.enabled || wallpaperLoadJob?.isActive == true) return
+        val today = LocalDate.now()
+        if (!force && loadedBingDate == today && wallpaperImage != null) return
         wallpaperLoadJob = lifecycleScope.launch {
             BingWallpaperAccess.loading = true
             BingWallpaperAccess.error = null
             try {
                 if (wallpaperImage == null) {
-                    wallpaperImage = cachedBingWallpaper(this@MainActivity)
-                    BingWallpaperAccess.image = wallpaperImage
-                    BingWallpaperAccess.credit = getSharedPreferences("launcher", MODE_PRIVATE)
-                        .getString("bing_wallpaper_credit", "").orEmpty()
+                    val cached = withContext(Dispatchers.IO) { cachedBingWallpaper(this@MainActivity) }
+                    val preferences = getSharedPreferences("launcher", MODE_PRIVATE)
+                    wallpaperImage = cached
+                    BingWallpaperAccess.credit = preferences.getString("bing_wallpaper_credit", "").orEmpty()
+                    if (cached != null && !force && preferences.getString("bing_wallpaper_day", null) == today.toString()) {
+                        loadedBingDate = today
+                        return@launch
+                    }
                 }
                 val (image, credit) = loadBingWallpaper(this@MainActivity, force)
                 if (BingWallpaperAccess.enabled) {
                     wallpaperImage = image
                     wallpaperError = null
-                    BingWallpaperAccess.image = image
+                    loadedBingDate = today
                     BingWallpaperAccess.credit = credit
                 }
             } catch (exception: kotlinx.coroutines.CancellationException) {
@@ -1462,6 +1693,14 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("launcher", MODE_PRIVATE).edit()
             .putString(START_STYLE_KEY, style.name)
             .apply()
+        contentResolver.notifyChange(AccentColorProvider.START_STYLE_URI, null)
+    }
+
+    private fun selectTileTransparency(mode: TileTransparencyMode) {
+        tileTransparencyMode = mode
+        getSharedPreferences("launcher", MODE_PRIVATE).edit()
+            .putString(TILE_TRANSPARENCY_KEY, mode.name)
+            .apply()
     }
 
     private fun selectGlassEnabled(enabled: Boolean) {
@@ -1478,6 +1717,7 @@ class MainActivity : ComponentActivity() {
         const val WEATHER_PIN_MIGRATED_V2_KEY = "weather_pin_migrated_v2"
         const val ACCENT_COLOR_KEY = "launcher_accent_color"
         const val START_STYLE_KEY = "launcher_start_style"
+        const val TILE_TRANSPARENCY_KEY = "launcher_tile_transparency"
         const val GLASS_ENABLED_KEY = "launcher_glass_enabled"
         const val WALLPAPER_URI_KEY = "launcher_wallpaper_uri"
         const val MAX_WALLPAPER_DIMENSION = 3840
@@ -1494,6 +1734,8 @@ private fun LauncherScreen(
     apps: List<LauncherApp>,
     pinnedShortcutApps: List<LauncherApp> = emptyList(),
     homeEntryCount: Int,
+    homeAnimationEntryCount: Int,
+    unlockRequest: Int,
     appsLoading: Boolean,
     pinnedAppIds: Set<String>,
     pinnedOrder: List<String>,
@@ -1505,16 +1747,20 @@ private fun LauncherScreen(
     onRefreshWeather: () -> Unit,
     onUninstallApp: (LauncherApp) -> Unit,
     photosTileState: PhotosTileState,
+    photosPermissionGranted: Boolean,
     peopleTileState: PeopleTileState,
     accentColor: Color,
     startStyle: StartStyle,
+    tileTransparencyMode: TileTransparencyMode,
     glassEnabled: Boolean,
     wallpaperImage: ImageBitmap?,
     wallpaperError: String?,
     onOpenWallpaperPicker: () -> Unit,
     onClearWallpaper: () -> Unit,
+    onSetWallpaperFile: (java.io.File) -> Unit,
     onSelectAccent: (Color) -> Unit,
     onSelectStartStyle: (StartStyle) -> Unit,
+    onSelectTileTransparency: (TileTransparencyMode) -> Unit,
     onGlassEnabledChange: (Boolean) -> Unit,
     onRequestContacts: () -> Unit,
     onRequestPhotos: () -> Unit,
@@ -1530,16 +1776,26 @@ private fun LauncherScreen(
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val pagerState = rememberPagerState(pageCount = { 2 })
+    val startApps = remember(apps, pinnedShortcutApps) { apps + pinnedShortcutApps }
     val hazeState = rememberHazeState()
+    val classic = startStyle == StartStyle.WindowsPhone81
+    val exitDuration = when {
+        !classic -> METRO_EXIT_DURATION
+        android.animation.ValueAnimator.areAnimatorsEnabled() -> KVADRANT_TURNSTILE_OUT_MILLIS
+        else -> 0
+    }
+    val startExitDuration = if (exitDuration > 0 && classic)
+        CLASSIC_START_EXIT_MILLIS else exitDuration
+    val effectiveTransparency = if (wallpaperImage != null) tileTransparencyMode else TileTransparencyMode.Off
     val glassTiles = useGlassTiles(
-        windows10Mobile = startStyle == StartStyle.Windows10Mobile,
+        windows10Mobile = effectiveTransparency == TileTransparencyMode.Windows10Mobile,
         hasWallpaper = wallpaperImage != null,
         enabled = glassEnabled
     )
     // Windows 10 Mobile only: one shade over the whole wallpaper, deepening
     // uniformly as the app list slides in — Start's shade on Start, the app
     // list's deeper shade once settled. Because it is screen-wide there is no
-    // seam between the two pages mid-swipe. Windows Phone 8.1 has no shade.
+    // seam between the two pages mid-swipe. Classic only shades the tinted Start wallpaper.
     val startWallpaperShade = if (glassTiles) 0.22f else 0.26f
     val appListWallpaperShade = 0.7816f // Settled app list shade: 0.48 over 0.58 black.
     val wallpaperShade = if (startStyle == StartStyle.Windows10Mobile) {
@@ -1548,34 +1804,55 @@ private fun LauncherScreen(
         // Ease-out so most of the deepening happens early in the swipe.
         val eased = 1f - (1f - progress) * (1f - progress)
         startWallpaperShade + (appListWallpaperShade - startWallpaperShade) * eased
-    } else appListWallpaperShade
+    } else if (effectiveTransparency == TileTransparencyMode.Windows10Mobile) startWallpaperShade
+    else appListWallpaperShade
     // The sticky letter headings read the shade from state in their draw phase;
     // a plain Float gets captured once by their composed modifier and goes stale.
     val wallpaperShadeState = remember { mutableFloatStateOf(wallpaperShade) }
     SideEffect { wallpaperShadeState.floatValue = wallpaperShade }
     val scope = rememberCoroutineScope()
     var startExiting by remember { mutableStateOf(false) }
+    var appLaunchJob by remember { mutableStateOf<Job?>(null) }
     var startEditing by remember { mutableStateOf(false) }
     var appsJumping by remember { mutableStateOf(false) }
     var showLauncherSettings by rememberSaveable { mutableStateOf(false) }
     var settingsExiting by remember { mutableStateOf(false) }
     var settingsReturnCount by rememberSaveable { mutableIntStateOf(0) }
+    var weatherSettingsRequest by remember { mutableIntStateOf(0) }
+    val motion = rememberLauncherMotion(
+        ready = apps.isNotEmpty() && !appsLoading,
+        exiting = startExiting,
+        homeEntryCount = homeAnimationEntryCount,
+        settingsReturnCount = settingsReturnCount,
+        unlockRequest = unlockRequest,
+        classic = classic,
+        enterDuration = if (classic) {
+            CLASSIC_START_ENTER_MILLIS // both pages feather the same way
+        } else 220,
+        exitDuration = if (classic) {
+            CLASSIC_START_EXIT_MILLIS
+        } else METRO_EXIT_DURATION
+    )
     val openLauncherSettings: () -> Unit = {
         if (!startExiting && !showLauncherSettings) {
             startExiting = true
             scope.launch {
-                delay(METRO_EXIT_DURATION.toLong())
+                delay(startExitDuration.toLong())
                 settingsExiting = false
                 showLauncherSettings = true
                 startExiting = false
             }
         }
     }
+    val openWeatherSettings: () -> Unit = {
+        weatherSettingsRequest++
+        openLauncherSettings()
+    }
     val closeLauncherSettings: () -> Unit = {
         if (!settingsExiting) {
             settingsExiting = true
             scope.launch {
-                delay(METRO_EXIT_DURATION.toLong())
+                delay(exitDuration.toLong())
                 settingsReturnCount++
                 showLauncherSettings = false
                 settingsExiting = false
@@ -1583,18 +1860,22 @@ private fun LauncherScreen(
         }
     }
     LaunchedEffect(homeEntryCount) {
+        appLaunchJob?.cancel()
         startExiting = false
     }
     val calendarContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(showLauncherSettings, SpartanBarAccess.enabled, launcherResumed) {
+    val launcherView = androidx.compose.ui.platform.LocalView.current
+    val settingsBackground = if (classic) ClassicSettingsBackground else SettingsBackground
+    LaunchedEffect(showLauncherSettings, SpartanBarAccess.enabled, SpartanBarAccess.showBatteryPercentage,
+        SpartanBarAccess.navigationBarAccent, accentColor, launcherResumed, classic) {
         if (launcherResumed) sendSpartanBarAppearance(calendarContext,
             if (SpartanBarAccess.enabled && !showLauncherSettings)
-                android.graphics.Color.TRANSPARENT else SettingsBackground.toArgb())
+                android.graphics.Color.TRANSPARENT else settingsBackground.toArgb())
     }
     val calendarPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { CalendarAccess.revision++ }
-    val launchFromStart: LaunchHandler = { app, sourceRect ->
+    val launchFromStart: LaunchHandler = { app ->
         if (tileKindForApp(app) == TileKind.Calendar &&
             calendarContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED &&
             !calendarContext.getSharedPreferences("launcher", android.content.Context.MODE_PRIVATE)
@@ -1605,17 +1886,27 @@ private fun LauncherScreen(
         } else if (app.packageName == "com.android.settings") {
             openLauncherSettings()
         } else if (app.pinKey() == BUILTIN_WEATHER_KEY) {
-            onLaunch(app, null)
+            onLaunch(app)
         } else if (!startExiting) {
             startExiting = true
-            scope.launch {
-                // Hand off as the dive completes. Windows 10 Mobile fades to
-                // black, holds a beat, then the app arrives; starting the app
-                // mid-fade instead let Samsung's own window slide cut across
-                // our zoom while the tiles were still visible.
-                delay(METRO_EXIT_DURATION.toLong())
-                onLaunch(app, sourceRect)
+            val job = scope.launch {
+                // Hand off after the launcher page exits, before Android draws the next window.
+                delay(startExitDuration.toLong())
+                if (classic && !startExiting) return@launch
+                try {
+                    onLaunch(app)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    startExiting = false
+                } catch (_: SecurityException) {
+                    startExiting = false
+                }
+                if (classic) {
+                    // A shortcut can fail without leaving the launcher window.
+                    delay(650)
+                    if (launcherView.hasWindowFocus()) startExiting = false
+                }
             }
+            if (classic) appLaunchJob = job
         }
     }
     BackHandler(enabled = pagerState.currentPage == 1) {
@@ -1623,7 +1914,12 @@ private fun LauncherScreen(
         searchQuery = ""
     }
     SettingsHome.handler = {
-        scope.launch { pagerState.animateScrollToPage(0) }
+        if (pagerState.targetPage != 0) {
+            val visible = launcherView.hasWindowFocus() && !showLauncherSettings
+            scope.launch {
+                if (visible) pagerState.animateScrollToPage(0) else pagerState.scrollToPage(0)
+            }
+        }
         searchQuery = ""
         if (showLauncherSettings) closeLauncherSettings()
     }
@@ -1635,13 +1931,13 @@ private fun LauncherScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .background(if (showLauncherSettings) SettingsBackground else MetroTheme.colors.bg)
+            .background(if (showLauncherSettings) settingsBackground else KvadrantTheme.colors.background)
             .onGloballyPositioned { rootSize = it.size }
     ) {
         if (
             wallpaperImage != null &&
             !showLauncherSettings &&
-            startStyle == StartStyle.Windows10Mobile
+            (startStyle == StartStyle.Windows10Mobile || effectiveTransparency == TileTransparencyMode.Windows10Mobile)
         ) {
             Image(
                 bitmap = wallpaperImage,
@@ -1655,29 +1951,39 @@ private fun LauncherScreen(
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = wallpaperShade)))
         }
         if (showLauncherSettings) {
-            val settingsMotion = rememberMetroMotion(settingsExiting)
-            LauncherSettingsScreen(
-                accentColor = accentColor,
-                notificationAccessEnabled = notificationAccessEnabled,
-                weather = weatherTileState,
-                weatherOptions = weatherOptions,
-                onWeatherOptionsChange = onWeatherOptionsChange,
-                onRefreshWeather = onRefreshWeather,
-                hasWallpaper = wallpaperImage != null,
-                wallpaperError = wallpaperError,
-                onOpenWallpaperPicker = onOpenWallpaperPicker,
-                onOpenNotificationSettings = onOpenNotificationSettings,
-                onClearWallpaper = onClearWallpaper,
-                onSelectAccent = onSelectAccent,
-                startStyle = startStyle,
-                glassEnabled = glassEnabled,
-                onGlassEnabledChange = onGlassEnabledChange,
-                onSelectStartStyle = onSelectStartStyle,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .launcherSystemPadding()
-                    .metroSwivel { settingsMotion.value }
-            )
+            val settingsFrame = Modifier.fillMaxSize().launcherSystemPadding()
+            val settingsMotion = if (!classic) rememberMetroMotion(settingsExiting) else null
+            var shown by remember { mutableStateOf(!classic) }
+            LaunchedEffect(Unit) {
+                androidx.compose.runtime.withFrameNanos { }
+                shown = true
+            }
+            KvadrantTurnstile(visible = !classic || (shown && !settingsExiting)) {
+                LauncherSettingsScreen(
+                    accentColor = accentColor,
+                    notificationAccessEnabled = notificationAccessEnabled,
+                    weather = weatherTileState,
+                    weatherOptions = weatherOptions,
+                    weatherSettingsRequest = weatherSettingsRequest,
+                    onWeatherOptionsChange = onWeatherOptionsChange,
+                    onRefreshWeather = onRefreshWeather,
+                    wallpaperImage = wallpaperImage,
+                    wallpaperError = wallpaperError,
+                    onOpenWallpaperPicker = onOpenWallpaperPicker,
+                    onOpenNotificationSettings = onOpenNotificationSettings,
+                    onClearWallpaper = onClearWallpaper,
+                    onSetWallpaperFile = onSetWallpaperFile,
+                    onSelectAccent = onSelectAccent,
+                    startStyle = startStyle,
+                    tileTransparencyMode = tileTransparencyMode,
+                    glassEnabled = glassEnabled,
+                    onGlassEnabledChange = onGlassEnabledChange,
+                    onSelectStartStyle = onSelectStartStyle,
+                    onSelectTileTransparency = onSelectTileTransparency,
+                    modifier = if (settingsMotion == null) settingsFrame
+                        else settingsFrame.metroSwivel { settingsMotion.value }
+                )
+            }
         } else {
             HorizontalPager(
                 state = pagerState,
@@ -1701,20 +2007,25 @@ private fun LauncherScreen(
                     // out of black.
                     // Drawn on top (zIndex) so tiles, the All apps link and
                     // the wallpaper are all gone before the app takes over.
-                    Box(Modifier.fillMaxSize().zIndex(10f).graphicsLayer {
-                        val v = MetroSheet.progress()
-                        alpha = when {
-                            v <= 1f -> 0f
-                            MetroSheet.exiting -> ((v - 1.4f) / 0.3f).coerceIn(0f, 1f)
-                            else -> ((v - 1f) / 0.35f).coerceIn(0f, 1f)
+                    // Beneath StartTiles, so it hides the wallpaper but the
+                    // tapped tile stays bright on top of it.
+                    if (!classic) Box(Modifier.fillMaxSize().graphicsLayer {
+                        val v = motion.progress.value
+                        alpha = when (motion.phase) {
+                            LauncherMotionPhase.Exiting -> ((v - 0.15f) / 0.2f).coerceIn(0f, 1f)
+                            // Black hold, then clear as the tiles fade back in.
+                            LauncherMotionPhase.Returning -> 1f - ((v * METRO_RETURN_MILLIS -
+                                METRO_RETURN_HOLD_MILLIS) / 280f).coerceIn(0f, 1f)
+                            else -> 0f
                         }
                     }.background(Color.Black))
                     StartTiles(
                         onEditingChange = { startEditing = it },
-                        liveTilesActive = launcherResumed && pagerState.currentPage == 0 && !startExiting && !MetroSheet.pressing,
+                        motion = motion,
+                        liveTilesActive = launcherResumed && pagerState.currentPage == 0 && !startExiting,
                         homeEntryCount = homeEntryCount + settingsReturnCount,
                         isExiting = startExiting && pagerState.currentPage == 0,
-                        apps = apps + pinnedShortcutApps,
+                        apps = startApps,
                         appsLoading = appsLoading,
                         pinnedAppIds = pinnedAppIds,
                         pinnedOrder = pinnedOrder,
@@ -1724,6 +2035,7 @@ private fun LauncherScreen(
                         musicSessions = musicSessions,
                         weatherTileState = weatherTileState,
                         photosTileState = photosTileState,
+                        photosPermissionGranted = photosPermissionGranted,
                         peopleTileState = peopleTileState,
                         wallpaperImage = wallpaperImage,
                         wallpaperRootSize = rootSize,
@@ -1731,21 +2043,28 @@ private fun LauncherScreen(
                         onRequestPhotos = onRequestPhotos,
                         accentColor = accentColor,
                         startStyle = startStyle,
+                        tileTransparencyMode = effectiveTransparency,
                         onOpenLauncherSettings = openLauncherSettings,
                         onTogglePinnedApp = onTogglePinnedApp,
                         onMovePinnedApp = onMovePinnedApp,
                         onResizePinnedApp = onResizePinnedApp,
                         onLaunch = launchFromStart,
+                        onOpenWeatherSettings = openWeatherSettings,
                         onShowAllApps = { scope.launch { pagerState.animateScrollToPage(1) } },
                         hazeState = hazeState.takeIf { glassTiles },
                         modifier = Modifier.fillMaxSize().launcherSystemPadding(scrollBehindStatusBar = true)
                     )
                     }
                 } else {
+                    // Classic: no whole-page swing; each row feathers on its own (classicFeather).
                     Box(Modifier.fillMaxSize().clipToBounds().graphicsLayer {
-                        alpha = if (pagerState.currentPage == 0 && MetroSheet.progress() != 1f) 0f else 1f
-                    }) {
+                        alpha = if (!classic && pagerState.currentPage == 0 && motion.phase != LauncherMotionPhase.Resting) 0f else 1f
+                    }.then(
+                        if (startStyle == StartStyle.WindowsPhone81 && effectiveTransparency == TileTransparencyMode.Windows10Mobile)
+                            Modifier.background(Color.Black) else Modifier
+                    )) {
                     AllAppsScreen(
+                        motionState = motion,
                         backgroundShade = wallpaperShadeState,
                         onJumpListChange = { appsJumping = it },
                         wallpaperImage = wallpaperImage,
@@ -1778,11 +2097,19 @@ private fun LauncherScreen(
                 }
             }
         }
+        if (motion.phase == LauncherMotionPhase.Preparing && !showLauncherSettings) {
+            Box(
+                Modifier.fillMaxSize().zIndex(100f)
+                    .background(Color.Black.copy(alpha = 0.9f))
+                    .clickable(enabled = true, onClick = {})
+            )
+        }
     }
 }
 
 @Composable
 private fun StartTiles(
+    motion: LauncherMotionState,
     onEditingChange: (Boolean) -> Unit,
     liveTilesActive: Boolean,
     homeEntryCount: Int,
@@ -1797,6 +2124,7 @@ private fun StartTiles(
     musicSessions: Map<String, MusicTileState>,
     weatherTileState: WeatherTileState,
     photosTileState: PhotosTileState,
+    photosPermissionGranted: Boolean,
     peopleTileState: PeopleTileState,
     wallpaperImage: ImageBitmap?,
     wallpaperRootSize: IntSize,
@@ -1804,11 +2132,13 @@ private fun StartTiles(
     onRequestPhotos: () -> Unit,
     accentColor: Color,
     startStyle: StartStyle,
+    tileTransparencyMode: TileTransparencyMode,
     onOpenLauncherSettings: () -> Unit,
     onTogglePinnedApp: (LauncherApp) -> Unit,
     onMovePinnedApp: (LauncherApp, Int) -> Unit,
     onResizePinnedApp: (LauncherApp, TileSize) -> Unit,
     onLaunch: LaunchHandler,
+    onOpenWeatherSettings: () -> Unit,
     onShowAllApps: () -> Unit = {},
     hazeState: HazeState? = null,
     modifier: Modifier = Modifier
@@ -1844,28 +2174,32 @@ private fun StartTiles(
         editing = false
         selectedKey = null
     }
-    val sheetMotion = rememberMetroMotion(
-        isExiting,
-        ready = apps.isNotEmpty() && !appsLoading,
-        entranceDelayMillis = 90
-    )
-    MetroSheet.progress = { sheetMotion.value }
-    MetroSheet.exiting = isExiting
-    LaunchedEffect(sheetMotion) {
-        snapshotFlow { sheetMotion.value != 1f }.collect { MetroSheet.animating = it }
-    }
-    var launchPivot by remember { mutableStateOf(Offset(0.5f, 0.4f)) }
-    // Window position of the tile grid, so a tap can hand the launched app
-    // the exact rectangle of its tile to grow out of.
-    var tileGridWindowPos by remember { mutableStateOf(Offset.Zero) }
-    // Tiles run almost edge to edge in both Start styles.
-    val startSidePadding = 8.dp
-    val endSidePadding = 8.dp
+    val classic = startStyle == StartStyle.WindowsPhone81
+    val tilesAnimating = liveTilesActive && motion.phase == LauncherMotionPhase.Resting
+    var startLayerWindowPos by remember { mutableStateOf(Offset.Zero) }
+    var startLayerSize by remember { mutableStateOf(IntSize.Zero) }
+    val spacing = TileSpacings.current
+    val startSidePadding = spacing.sideDp.dp
+    val endSidePadding = spacing.sideDp.dp
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .metroSwivel(launchPivot, tilesAnimate = true) { sheetMotion.value }
+            .onGloballyPositioned {
+                startLayerWindowPos = it.positionInWindow()
+                startLayerSize = it.size
+            }
+            .then(if (!classic) {
+                // Zoom around the tapped tile, so it stays on screen while
+                // the rest of Start flies past it.
+                val tapped = motion.tappedCenter
+                val pivot = if (tapped != Offset.Zero && startLayerSize.width > 0 && startLayerSize.height > 0)
+                    Offset(
+                        ((tapped.x - startLayerWindowPos.x) / startLayerSize.width).coerceIn(0f, 1f),
+                        ((tapped.y - startLayerWindowPos.y) / startLayerSize.height).coerceIn(0f, 1f)
+                    ) else Offset(0.5f, 0.5f)
+                Modifier.metroSwivel(pivot, phase = { motion.phase }, tilesAnimate = true) { motion.progress.value }
+            } else Modifier)
             .pointerInput(Unit) {
                 detectTapGestures {
                     if (currentEditing) {
@@ -1877,11 +2211,15 @@ private fun StartTiles(
             .verticalScroll(startScrollState, enabled = !isDragging)
             .padding(start = startSidePadding, end = endSidePadding, top = topSpacing, bottom = 32.dp)
     ) {
-        // Windows 10 Mobile tiles sit ~4dp apart over the wallpaper.
-        val gap = 4.dp
-        val pageWidthDp = maxWidth
-        val pageHeightDp = maxHeight
-        val tileWidth = (maxWidth - gap * (START_GRID_COLUMNS - 1)) / START_GRID_COLUMNS
+        val gap = spacing.gapDp.dp
+        val tileWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
+            tileGridCellWidth(maxWidth.roundToPx(), StartGrid.columns, gap.roundToPx()).toDp()
+        }
+        // Fewer columns (Show more Tiles off): tiles are 1.5x bigger; icons and text grow
+        // about 40% of that, so they fill the tile without looking oversized.
+        val tileContentScale = with(androidx.compose.ui.platform.LocalDensity.current) {
+            1f + (tileWidth / tileGridCellWidth(maxWidth.roundToPx(), 6, gap.roundToPx()).toDp() - 1f) * 0.4f
+        }
         val activeFolders = remember(storedFolders, apps, pinnedOrder) {
             visibleStartFolders(storedFolders, pinnedOrder.filter { key -> apps.any { it.pinKey() == key } })
         }
@@ -1932,23 +2270,31 @@ private fun StartTiles(
                 val gapPx = with(density) { gap.roundToPx() }
                 val cellPx = with(density) { tileWidth.roundToPx() }
                 val cellStepPx = cellPx + gapPx
+                val viewportBufferPx = with(density) { topSpacing.roundToPx() } + cellStepPx
                 val currentMoveCallback by rememberUpdatedState(onMovePinnedApp)
                 val currentPinOrder by rememberUpdatedState(pinnedOrder)
                 val currentFolders by rememberUpdatedState(activeFolders)
-                val placements = calculateTilePlacements(
-                    pinnedApps.map { (app, kind) ->
-                        activeFolders.firstOrNull { it.members.first() == app.pinKey() }
-                            ?.let { folder -> TileSize.entries.firstOrNull { it.name == folder.size } ?: TileSize.Medium }
-                            ?: tileSizes[app.pinKey()]
-                            ?: if (app.packageName == PinnedShortcutStore.PACKAGE) TileSize.Medium
-                            else when (kind) {
-                                TileKind.Calendar, TileKind.Clock, TileKind.Weather, TileKind.People,
-                                TileKind.Photos -> TileSize.Medium
-                                else -> TileSize.Small
-                            }
-                    }
-                )
-                val expandedFolder = activeFolders.firstOrNull { it.id == expandedFolderId }
+                val placements = remember(pinnedApps, activeFolders, tileSizes, StartGrid.columns) {
+                    calculateTileGridPlacements(
+                        pinnedApps.map { (app, kind) ->
+                            val size = activeFolders.firstOrNull { it.members.first() == app.pinKey() }
+                                ?.let { folder -> TileSize.entries.firstOrNull { it.name == folder.size } ?: TileSize.Medium }
+                                ?: tileSizes[app.pinKey()]
+                                ?: if (app.packageName == PinnedShortcutStore.PACKAGE) TileSize.Medium
+                                else when (kind) {
+                                    TileKind.Calendar, TileKind.Clock, TileKind.Weather, TileKind.People,
+                                    TileKind.Photos -> TileSize.Medium
+                                    else -> TileSize.Small
+                                }
+                            size.toGridClass()
+                        },
+                        columns = StartGrid.columns,
+                    )
+                }
+                // Keep the last open folder on screen while its panel slides shut.
+                var closingFolderId by remember { mutableStateOf<String?>(null) }
+                SideEffect { if (expandedFolderId != null) closingFolderId = expandedFolderId }
+                val expandedFolder = activeFolders.firstOrNull { it.id == (expandedFolderId ?: closingFolderId) }
                 val folderIndex = pinnedApps.indexOfFirst { it.first.pinKey() == expandedFolder?.members?.firstOrNull() }
                 val expansionRow = if (folderIndex < 0) Int.MAX_VALUE else folderExpansionRow(
                     placements[folderIndex].row + placements[folderIndex].rows,
@@ -1964,7 +2310,13 @@ private fun StartTiles(
                 val folderSpans = folderChildSizes.map { it.columns to it.rows }
                 val folderRows = folderGridCells(folderSpans).maxOfOrNull { it.row + it.rows } ?: 0
                 val panelHeight = 88.dp + tileWidth * folderRows + gap * (folderRows - 1).coerceAtLeast(0)
-                val expandedHeightPx = if (expandedFolder == null) 0 else with(density) { panelHeight.roundToPx() } + gapPx
+                val panelHeightPx = with(density) { panelHeight.roundToPx() }
+                val folderOpen = expandedFolderId != null && expandedFolder != null
+                val expandedHeightPx by animateIntAsState(
+                    if (folderOpen) panelHeightPx + gapPx else 0,
+                    tween(250, easing = MetroEnterEasing), label = "folder-expand",
+                    finishedListener = { if (it == 0 && expandedFolderId == null) closingFolderId = null }
+                )
                 LaunchedEffect(expandedFolderId) {
                     if (folderIndex >= 0) {
                         delay(250L)
@@ -1973,41 +2325,49 @@ private fun StartTiles(
                     }
                 }
                 val currentPinnedApps by rememberUpdatedState(pinnedApps)
-                val currentPlacements by rememberUpdatedState(placements)
-                val animatedTileSizes = pinnedApps.mapIndexed { index, (app, _) ->
-                    androidx.compose.runtime.key(app.pinKey()) {
-                        val placement = placements[index]
-                        val width by animateFloatAsState(
-                            (placement.columns * cellPx + (placement.columns - 1) * gapPx).toFloat(),
-                            tween(240, easing = MetroEnterEasing),
-                            label = "tile-resize-width"
-                        )
-                        val height by animateFloatAsState(
-                            (placement.rows * cellPx + (placement.rows - 1) * gapPx).toFloat(),
-                            tween(240, easing = MetroEnterEasing),
-                            label = "tile-resize-height"
-                        )
-                        IntSize(width.roundToInt().coerceAtLeast(1), height.roundToInt().coerceAtLeast(1))
-                    }
-                }
+        val currentPlacements by rememberUpdatedState(placements)
+        val animatedTileSizes = pinnedApps.mapIndexed { index, (app, _) ->
+            androidx.compose.runtime.key(app.pinKey()) {
+                val placement = placements[index]
+                val width = animateFloatAsState(
+                    (placement.columns * cellPx + (placement.columns - 1) * gapPx).toFloat(),
+                    tween(240, easing = MetroEnterEasing),
+                    label = "tile-resize-width"
+                )
+                val height = animateFloatAsState(
+                    (placement.rows * cellPx + (placement.rows - 1) * gapPx).toFloat(),
+                    tween(240, easing = MetroEnterEasing),
+                    label = "tile-resize-height"
+                )
+                width to height
+            }
+        }
                 Layout(
-                    modifier = Modifier.onGloballyPositioned { tileGridWindowPos = it.positionInWindow() },
                     content = {
                         pinnedApps.forEachIndexed { index, (app, kind) ->
                             val key = app.pinKey()
                             androidx.compose.runtime.key(key) {
                             val folder = activeFolders.firstOrNull { it.members.first() == key }
                             val size = folder?.let { folder -> TileSize.entries.firstOrNull { it.name == folder.size } ?: TileSize.Medium }
-                                ?: tileSizes[key] ?: when (kind) {
-                                TileKind.Calendar, TileKind.Clock, TileKind.Weather, TileKind.People,
-                                TileKind.Photos -> TileSize.Medium
-                                else -> TileSize.Small
-                            }
+                                ?: tileSizes[key] ?: if (app.packageName == PinnedShortcutStore.PACKAGE) TileSize.Medium
+                                else when (kind) {
+                                    TileKind.Calendar, TileKind.Clock, TileKind.Weather, TileKind.People,
+                                    TileKind.Photos -> TileSize.Medium
+                                    else -> TileSize.Small
+                                }
                             val placement = placements[index]
                             val targetX = placement.column * cellStepPx
                             val targetY = placement.row * cellStepPx + if (placement.row >= expansionRow) expandedHeightPx else 0
                             val tileWidthPx = placement.columns * cellPx + (placement.columns - 1) * gapPx
                             val tileHeightPx = placement.rows * cellPx + (placement.rows - 1) * gapPx
+                            val nearViewport by remember(targetY, tileHeightPx, viewportBufferPx) {
+                                derivedStateOf {
+                                    val top = startScrollState.value
+                                    val viewport = startScrollState.viewportSize
+                                    viewport == 0 || (targetY + tileHeightPx >= top - viewportBufferPx &&
+                                        targetY <= top + viewport + viewportBufferPx)
+                                }
+                            }
                             val moveSpring: androidx.compose.animation.core.AnimationSpec<Float> = if (isDragging) spring(
                                 dampingRatio = 0.9f,
                                 stiffness = Spring.StiffnessMedium
@@ -2033,8 +2393,6 @@ private fun StartTiles(
                                     editing -> 0.92f
                                     else -> 1f
                                 },
-                                // A soft spring settle when edit mode opens
-                                // or the selection moves, not a flat tween.
                                 spring(dampingRatio = 0.8f, stiffness = 220f),
                                 label = "tile-edit-scale"
                             )
@@ -2042,6 +2400,11 @@ private fun StartTiles(
                                 if (editing && !isSelected) 0.5f else 1f,
                                 tween(360, easing = MetroEnterEasing),
                                 label = "tile-edit-focus"
+                            )
+                            val dragElevation by animateFloatAsState(
+                                if (isSelected && isDragging) 12f else 0f,
+                                spring(dampingRatio = 0.78f, stiffness = 380f),
+                                label = "tile-drag-elevation"
                             )
                             val dragTranslationX by animateFloatAsState(
                                 if (isSelected && isDragging) {
@@ -2065,52 +2428,39 @@ private fun StartTiles(
                             )
                             Box(
                                 modifier = Modifier
+                                    .fillMaxWidth()
                                     .offset {
                                         IntOffset(
                                             (animatedX - targetX).roundToInt(),
                                             (animatedY - targetY).roundToInt()
                                         )
                                     }
-                                    .then(
-                                        if (editing || isDragging) {
-                                            Modifier.graphicsLayer {
-                                                cameraDistance = 24f * density.density
-                                                transformOrigin = TransformOrigin.Center
-                                                scaleX = editScale
-                                                scaleY = editScale
-                                                // Keep protruding edit controls visible while focus alpha animates.
-                                                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
-                                                alpha = editAlpha
-                                                if (isSelected) {
-                                                    translationX = dragTranslationX
-                                                    translationY = dragTranslationY
-
-                                                    rotationX = if (isDragging && tileHeightPx > 0) {
-                                                        (-dragTilt.y / tileHeightPx * 22f).coerceIn(-8f, 8f)
-                                                    } else {
-                                                        0f
-                                                    }
-                                                    rotationY = if (isDragging && tileWidthPx > 0) {
-                                                        (dragTilt.x / tileWidthPx * 22f).coerceIn(-8f, 8f)
-                                                    } else {
-                                                        0f
-                                                    }
-                                                }
-                                            }
-                                        } else Modifier
-                                    )
-                                    // No drop shadow: under see-through tiles it shows as a dark smudge.
                                     .shadow(
-                                        elevation = 0.dp,
+                                        elevation = dragElevation.dp,
                                         // The corner buttons intentionally extend beyond the tile.
                                         clip = false
                                     )
+                                    .then(if (editing || isDragging) Modifier.graphicsLayer {
+                                        cameraDistance = 24f * density.density
+                                        transformOrigin = TransformOrigin.Center
+                                        scaleX = editScale
+                                        scaleY = editScale
+                                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                        alpha = editAlpha
+                                        if (isSelected) {
+                                            translationX = dragTranslationX
+                                            translationY = dragTranslationY
+                                            rotationX = if (isDragging && tileHeightPx > 0) {
+                                                (-dragTilt.y / tileHeightPx * 22f).coerceIn(-8f, 8f)
+                                            } else 0f
+                                            rotationY = if (isDragging && tileWidthPx > 0) {
+                                                (dragTilt.x / tileWidthPx * 22f).coerceIn(-8f, 8f)
+                                            } else 0f
+                                        }
+                                    } else Modifier)
                                     .zIndex(if (isSelected) 2f else 0f)
                                     .then(if (folderDropTarget == key) Modifier.border(3.dp, accentColor) else Modifier)
-                                    .then(
-                                        if (isSelected && !isDragging) Modifier.tileWiggle(index)
-                                        else Modifier
-                                    )
+                                    .then(if (isSelected && !isDragging) Modifier.tileWiggle(index) else Modifier)
                                     .pointerInput(key, cellStepPx) {
                                         var lastHoveredKey: String? = null
                                         var hoverStartedAt = 0L
@@ -2178,15 +2528,15 @@ private fun StartTiles(
                                                     val top = target.row * cellStepPx
                                                     val width = target.columns * cellPx + (target.columns - 1) * gapPx
                                                     val height = target.rows * cellPx + (target.rows - 1) * gapPx
-                                                    centerX in (left + width * 0.2f)..(left + width * 0.8f) &&
-                                                        centerY in (top + height * 0.2f)..(top + height * 0.8f)
+                                                    centerX in left.toFloat()..(left + width).toFloat() &&
+                                                        centerY in top.toFloat()..(top + height).toFloat()
                                                 }
                                                 val hoveredKey = currentPinnedApps.getOrNull(hovered)?.first?.pinKey()
                                                 val from = currentPinnedApps.indexOfFirst { it.first.pinKey() == key }
                                                 val targetPlacement = currentPlacements.getOrNull(hovered)
                                                 val overCenter = targetPlacement != null && hoveredKey != key &&
-                                                    centerX in ((targetPlacement.column + targetPlacement.columns * .3f) * cellStepPx)..((targetPlacement.column + targetPlacement.columns * .7f) * cellStepPx) &&
-                                                    centerY in ((targetPlacement.row + targetPlacement.rows * .3f) * cellStepPx)..((targetPlacement.row + targetPlacement.rows * .7f) * cellStepPx)
+                                                    centerX in ((targetPlacement.column + targetPlacement.columns * .2f) * cellStepPx)..((targetPlacement.column + targetPlacement.columns * .8f) * cellStepPx) &&
+                                                    centerY in ((targetPlacement.row + targetPlacement.rows * .2f) * cellStepPx)..((targetPlacement.row + targetPlacement.rows * .8f) * cellStepPx)
                                                 folderDropTarget = hoveredKey.takeIf { overCenter }
                                                 if (overCenter) {
                                                     lastHoveredKey = null
@@ -2195,7 +2545,7 @@ private fun StartTiles(
                                                     if (hoveredKey != lastHoveredKey) {
                                                         lastHoveredKey = hoveredKey
                                                         hoverStartedAt = now
-                                                    } else if (now - hoverStartedAt >= 110L) {
+                                                    } else if (now - hoverStartedAt >= 75L) {
                                                         val destination = currentPinOrder.indexOf(hoveredKey)
                                                         val source = currentPinOrder.indexOf(key)
                                                         if (destination >= 0 && source >= 0) {
@@ -2214,12 +2564,16 @@ private fun StartTiles(
                                 androidx.compose.foundation.layout.BoxWithConstraints(
                                     Modifier.fillMaxSize()
                                 ) {
+                                    val outerDensity = androidx.compose.ui.platform.LocalDensity.current
+                                    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                                        androidx.compose.ui.unit.Density(outerDensity.density * tileContentScale, outerDensity.fontScale)) {
                                     LauncherTile(
-                                        animationsActive = liveTilesActive && !editing && !isDragging && !isExiting,
+                                        motion = motion,
+                                        animationsActive = tilesAnimating && nearViewport && !isDragging && !isExiting,
                                         app = app,
                                         kind = kind,
-                                        width = maxWidth,
-                                        height = maxHeight,
+                                        width = maxWidth / tileContentScale,
+                                        height = maxHeight / tileContentScale,
                                         notificationCount = if (folder != null) 0 else notificationCounts[app.packageName] ?: 0,
                                         notificationPreview = if (folder != null) null else notificationPreviews[app.packageName],
                                         musicSessions = musicSessions,
@@ -2230,9 +2584,11 @@ private fun StartTiles(
                                         wallpaperRootSize = wallpaperRootSize,
                                         accentColor = accentColor,
                                         startStyle = startStyle,
+                                        tileTransparencyMode = tileTransparencyMode,
                                         hazeState = hazeState,
                                         tileSize = size,
-                                        showLabel = size != TileSize.Small,
+                                        // WP 8.1: an open folder's tile drops its name (the open panel shows it).
+                                        showLabel = size != TileSize.Small && !(folder != null && expandedFolderId == folder.id),
                                         editing = isSelected,
                                         showEditControls = isSelected && !isDragging,
                                         // Corner buttons stick out 24dp; at the
@@ -2240,10 +2596,10 @@ private fun StartTiles(
                                         // so those tiles wear them on the left,
                                         // and full-width tiles just inside.
                                         editControlsOnStartSide =
-                                            placement.column + placement.columns >= START_GRID_COLUMNS &&
+                                            placement.column + placement.columns >= StartGrid.columns &&
                                                 placement.column > 0,
                                         editControlsInsetEnd =
-                                            placement.column + placement.columns >= START_GRID_COLUMNS &&
+                                            placement.column + placement.columns >= StartGrid.columns &&
                                                 placement.column == 0,
                                         onUnpin = {
                                             if (folder != null) {
@@ -2256,25 +2612,45 @@ private fun StartTiles(
                                             if (selectedKey == null) editing = false
                                         },
                                         folderContent = if (folder == null) null else ({
-                                            if (expandedFolderId != folder.id) StartFolderMosaic(folder.members) { member, modifier ->
+                                            StartFolderMosaic(folder.members,
+                                                // Open folder: the tile keeps its grid lines, minus the mini tiles.
+                                                showTiles = expandedFolderId != folder.id,
+                                                // Behind the tile's label, so the name sits over the grid like 8.1.
+                                                modifier = Modifier.zIndex(-1f),
+                                                columns = if (size == TileSize.Wide || size == TileSize.Large) 6 else 3,
+                                                rows = if (size == TileSize.Small) 3 else 2,
+                                                labelStrip = size != TileSize.Small,
+                                                spans = folder.members.map { member ->
+                                                    val memberApp = apps.firstOrNull { it.pinKey() == member }
+                                                    val memberSize = tileSizes[member] ?: when (memberApp?.let { tileKindForApp(it) }) {
+                                                        TileKind.Calendar, TileKind.Clock, TileKind.Weather, TileKind.People, TileKind.Photos -> TileSize.Medium
+                                                        else -> TileSize.Small
+                                                    }
+                                                    memberSize.columns to minOf(memberSize.rows, 2)
+                                                }) { member, modifier ->
                                                 apps.firstOrNull { it.pinKey() == member }?.let { child ->
                                                     val childKind = tileKindForApp(child)
-                                                    // Folder mini-tiles follow the Start transparency so brand-colored apps don't sit opaque on the wallpaper.
-                                                    Box(modifier.background((appBrandFor(child)?.color ?: accentColor).copy(alpha =
-                                                        if (appBrandFor(child) != null) 1f
-                                                        else if (wallpaperImage != null && startStyle == StartStyle.WindowsPhone81) 0.45f
-                                                        else startStyle.tileAlpha)), contentAlignment = Alignment.Center) {
+                                                    val childCount = notificationCounts[child.packageName] ?: 0
+                                                    // WP 8.1: plain mini tiles are see-through (the folder tile shows through); brand tiles keep their colour.
+                                                    BoxWithConstraints(modifier.background(appBrandFor(child)?.color ?: Color.Transparent), contentAlignment = Alignment.Center) {
                                                         val photo = when (childKind) {
                                                             TileKind.Photos -> photosTileState.photos.firstOrNull()
                                                             TileKind.People -> peopleTileState.contacts.firstOrNull { it.photo != null }?.photo
                                                             else -> null
                                                         }
-                                                        val glyph = Modifier.fillMaxSize(0.42f)
+                                                        val glyph = Modifier.size(minOf(maxWidth, maxHeight) * 0.45f)
                                                         if (photo != null) Image(photo, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                                        else if (appBrandFor(child) != null || childKind == TileKind.Apps ||
-                                                            (childKind != TileKind.Messages && IconPacks.resolved(child.packageName, child.activityName) != null))
-                                                            LauncherAppIcon(child, glyph)
-                                                        else MetroTileIcon(childKind, glyph)
+                                                        else Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.Center) {
+                                                            if (appBrandFor(child) != null || childKind == TileKind.Apps || childKind == TileKind.Music ||
+                                                                (childKind != TileKind.Messages && IconPacks.resolved(child.packageName, child.activityName) != null))
+                                                                LauncherAppIcon(child, glyph)
+                                                            else MetroTileIcon(childKind, glyph)
+                                                            // Each mini tile carries its own count, as on 8.1.
+                                                            if (childCount > 0) Text(if (childCount > 99) "99+" else childCount.toString(),
+                                                                color = Color.White, fontFamily = MetroRegular, fontSize = 11.sp, maxLines = 1,
+                                                                modifier = Modifier.padding(start = 2.dp))
+                                                        }
                                                     }
                                                 }
                                             }
@@ -2286,17 +2662,6 @@ private fun StartTiles(
                                             else onResizePinnedApp(app, size.next())
                                         },
                                         onClick = {
-                                            if (!editing && folder == null) {
-                                                // Zoom into the tapped tile, W10M style. The
-                                                // pivot is a fraction of the whole page layer,
-                                                // not just the tile grid, or tiles lurch.
-                                                val layerWidthPx = with(density) { (pageWidthDp + startSidePadding + endSidePadding).toPx() }
-                                                val layerHeightPx = with(density) { (pageHeightDp + topSpacing + 32.dp).toPx() }
-                                                launchPivot = Offset(
-                                                    ((with(density) { startSidePadding.toPx() } + targetX + tileWidthPx / 2f) / layerWidthPx).coerceIn(0f, 1f),
-                                                    ((with(density) { topSpacing.toPx() } + targetY + tileHeightPx / 2f) / layerHeightPx).coerceIn(0f, 1f)
-                                                )
-                                            }
                                             if (editing) {
                                                 selectedKey = key
                                             } else if (folder != null) {
@@ -2306,17 +2671,16 @@ private fun StartTiles(
                                             } else if (kind == TileKind.Settings) {
                                                 onOpenLauncherSettings()
                                             } else if (kind == TileKind.Photos) {
-                                                onRequestPhotos()
+                                                if (photosPermissionGranted) onLaunch(app)
+                                                else onRequestPhotos()
+                                            } else if (app.pinKey() == BUILTIN_WEATHER_KEY) {
+                                                onOpenWeatherSettings()
                                             } else {
-                                                onLaunch(app, android.graphics.Rect(
-                                                    (tileGridWindowPos.x + targetX).roundToInt(),
-                                                    (tileGridWindowPos.y + targetY).roundToInt(),
-                                                    (tileGridWindowPos.x + targetX + tileWidthPx).roundToInt(),
-                                                    (tileGridWindowPos.y + targetY + tileHeightPx).roundToInt()
-                                                ))
+                                                onLaunch(app)
                                             }
                                         }
                                     )
+                                    }
                                 }
                             }
                         }
@@ -2324,6 +2688,8 @@ private fun StartTiles(
                     if (expandedFolder != null) {
                         StartFolderPanel(expandedFolder.name, folderChildren.size,
                             onEdit = { editingFolderId = expandedFolder.id; showFolderEditor = true },
+                            modifier = Modifier.clipToBounds()
+                                .wrapContentHeight(Alignment.Top, unbounded = true).height(panelHeight),
                             onClose = { expandedFolderId = null }, accent = accentColor,
                             sizes = folderSpans,
                             onRename = { newName ->
@@ -2333,17 +2699,130 @@ private fun StartTiles(
                             startRenaming = renameFolderId == expandedFolder.id,
                             onRenamingStarted = { renameFolderId = null }) { index, modifier ->
                             val child = folderChildren[index]
+                            val childKey = child.pinKey()
                             val childKind = tileKindForApp(child)
-                            BoxWithConstraints(modifier) {
+                            var childStartPosition by remember(childKey) { mutableStateOf(Offset.Zero) }
+                            var childDragSize by remember(childKey) { mutableStateOf(IntSize.Zero) }
+                            val isFolderChildDragging = isDragging && selectedKey == childKey
+                            BoxWithConstraints(
+                                modifier
+                                    .offset {
+                                        if (isFolderChildDragging) IntOffset(
+                                            dragVisualOffset.x.roundToInt(), dragVisualOffset.y.roundToInt()
+                                        ) else IntOffset.Zero
+                                    }
+                                    .zIndex(if (isFolderChildDragging) 5f else 0f)
+                                    .onGloballyPositioned {
+                                        val gridWindowX = startLayerWindowPos.x + with(density) { startSidePadding.toPx() }
+                                        val gridWindowY = startLayerWindowPos.y + with(density) { topSpacing.toPx() }
+                                        childStartPosition = Offset(
+                                            it.positionInWindow().x - gridWindowX,
+                                            it.positionInWindow().y - gridWindowY + startScrollState.value
+                                        )
+                                        childDragSize = IntSize(it.size.width, it.size.height)
+                                    }
+                                    .pointerInput(childKey, cellStepPx) {
+                                        detectTileDrag(
+                                            editMode = { false },
+                                            onDragStart = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                editing = true
+                                                selectedKey = childKey
+                                                isDragging = true
+                                                dragStartPosition = childStartPosition
+                                                dragVisualOffset = Offset.Zero
+                                                dragTilt = Offset.Zero
+                                                folderDropTarget = null
+                                            },
+                                            onDragEnd = {
+                                                val target = folderDropTarget
+                                                val centerX = dragStartPosition.x + dragVisualOffset.x + childDragSize.width / 2f
+                                                val centerY = dragStartPosition.y + dragVisualOffset.y + childDragSize.height / 2f
+                                                val panelTop = expansionRow * cellStepPx
+                                                val panelBottom = panelTop + expandedHeightPx - gapPx
+                                                val outsideFolder = centerX < 0f ||
+                                                    centerX > StartGrid.columns * cellStepPx ||
+                                                    centerY < panelTop || centerY > panelBottom
+                                                val current = StartFolderStore.folders
+                                                val detached = removeStartFolderMember(current, childKey)
+                                                val updated = when {
+                                                    target != null && target != childKey -> mergeStartFolders(
+                                                        detached, childKey, target, java.util.UUID.randomUUID().toString()
+                                                    )
+                                                    target == null && outsideFolder -> detached
+                                                    else -> current
+                                                }
+                                                if (updated != current) StartFolderStore.save(folderContext, updated)
+                                                expandedFolderId = if (target != null) {
+                                                    updated.firstOrNull { target in it.members }?.id
+                                                } else updated.firstOrNull { it.id == expandedFolder.id }?.id
+                                                folderDropTarget = null
+                                                isDragging = false
+                                                editing = false
+                                                selectedKey = null
+                                                dragVisualOffset = Offset.Zero
+                                                dragTilt = Offset.Zero
+                                            },
+                                            onDragCancel = {
+                                                folderDropTarget = null
+                                                isDragging = false
+                                                editing = false
+                                                selectedKey = null
+                                                dragVisualOffset = Offset.Zero
+                                                dragTilt = Offset.Zero
+                                            },
+                                            onDrag = { change, amount ->
+                                                change.consume()
+                                                dragTilt = Offset(
+                                                    dragTilt.x * .62f + amount.x * .38f,
+                                                    dragTilt.y * .62f + amount.y * .38f
+                                                )
+                                                dragVisualOffset += amount
+                                                val pointerY = dragStartPosition.y + dragVisualOffset.y + childDragSize.height / 2f
+                                                val viewTop = startScrollState.value.toFloat()
+                                                val viewBottom = viewTop + startScrollState.viewportSize
+                                                val intoTop = dragEdgePx - (pointerY - viewTop)
+                                                val intoBottom = dragEdgePx - (viewBottom - pointerY)
+                                                val scrollBy = when {
+                                                    intoTop > 0f -> -intoTop.coerceAtMost(36f)
+                                                    intoBottom > 0f -> intoBottom.coerceAtMost(36f)
+                                                    else -> 0f
+                                                }
+                                                if (scrollBy != 0f) {
+                                                    dragVisualOffset += Offset(0f, startScrollState.dispatchRawDelta(scrollBy))
+                                                }
+                                                val centerX = dragStartPosition.x + dragVisualOffset.x + childDragSize.width / 2f
+                                                val centerY = dragStartPosition.y + dragVisualOffset.y + childDragSize.height / 2f
+                                                val hovered = currentPlacements.indexOfFirst { placement ->
+                                                    val left = placement.column * cellStepPx
+                                                    val top = placement.row * cellStepPx +
+                                                        if (placement.row >= expansionRow) expandedHeightPx else 0
+                                                    val width = placement.columns * cellPx + (placement.columns - 1) * gapPx
+                                                    val height = placement.rows * cellPx + (placement.rows - 1) * gapPx
+                                                    centerX in left.toFloat()..(left + width).toFloat() &&
+                                                        centerY in top.toFloat()..(top + height).toFloat()
+                                                }
+                                                val target = currentPinnedApps.getOrNull(hovered)?.first?.pinKey()
+                                                val placement = currentPlacements.getOrNull(hovered)
+                                                val overCenter = placement != null && target != childKey &&
+                                                    centerX in ((placement.column + placement.columns * .2f) * cellStepPx)..((placement.column + placement.columns * .8f) * cellStepPx) &&
+                                                    centerY in ((placement.row * cellStepPx + if (placement.row >= expansionRow) expandedHeightPx else 0) + placement.rows * cellStepPx * .2f)..((placement.row * cellStepPx + if (placement.row >= expansionRow) expandedHeightPx else 0) + placement.rows * cellStepPx * .8f)
+                                                folderDropTarget = target.takeIf { overCenter }
+                                            }
+                                        )
+                                    }
+                            ) {
                                 LauncherTile(
-                                    animationsActive = liveTilesActive && !editing && !isExiting,
+                                    motion = motion,
+                                    animationsActive = tilesAnimating && !isExiting,
                                     app = child, kind = childKind, width = maxWidth, height = maxHeight,
                                     notificationCount = notificationCounts[child.packageName] ?: 0,
                                     notificationPreview = notificationPreviews[child.packageName],
                                     musicSessions = musicSessions, weatherTileState = weatherTileState,
                                     photosTileState = photosTileState, peopleTileState = peopleTileState,
                                     wallpaperImage = wallpaperImage, wallpaperRootSize = wallpaperRootSize,
-                                    accentColor = accentColor, startStyle = startStyle, hazeState = hazeState,
+                                    accentColor = accentColor, startStyle = startStyle,
+                                    tileTransparencyMode = tileTransparencyMode, hazeState = hazeState,
                                     tileSize = folderChildSizes[index], showLabel = folderChildSizes[index] != TileSize.Small,
                                     editing = editing,
                                     showEditControls = editing,
@@ -2365,7 +2844,7 @@ private fun StartTiles(
                                             childKind == TileKind.People && !peopleTileState.permissionGranted -> onRequestContacts()
                                             childKind == TileKind.Photos -> onRequestPhotos()
                                             childKind == TileKind.Settings -> onOpenLauncherSettings()
-                                            else -> onLaunch(child, null)
+                                            else -> onLaunch(child)
                                         }
                                     }
                                 )
@@ -2377,12 +2856,12 @@ private fun StartTiles(
                     val placeables = measurables.take(pinnedApps.size).mapIndexed { index, measurable ->
                         measurable.measure(
                             Constraints.fixed(
-                                animatedTileSizes[index].width,
-                                animatedTileSizes[index].height
+                                animatedTileSizes[index].first.value.roundToInt().coerceAtLeast(1),
+                                animatedTileSizes[index].second.value.roundToInt().coerceAtLeast(1)
                             )
                         )
                     }
-                    val folderPanel = if (expandedFolder != null) measurables.last().measure(
+                    val folderPanel = if (expandedFolder != null && expandedHeightPx > gapPx) measurables.last().measure(
                         Constraints.fixed(constraints.maxWidth, (expandedHeightPx - gapPx).coerceAtLeast(1))
                     ) else null
                     val rowCount = placements.maxOfOrNull { it.row + it.rows } ?: 0
@@ -2410,6 +2889,18 @@ private fun StartTiles(
                         Modifier
                             .fillMaxWidth()
                             .padding(top = 16.dp, bottom = 4.dp)
+                            .then(if (classic) Modifier.classicFeather(motion) else Modifier)
+                            .graphicsLayer {
+                                if (classic) return@graphicsLayer
+                                val v = motion.progress.value
+                                // Leaves with the tiles, comes back with the last row.
+                                alpha = when (motion.phase) {
+                                    LauncherMotionPhase.Exiting -> 1f - (v / 0.35f).coerceIn(0f, 1f)
+                                    LauncherMotionPhase.Returning -> ((v * METRO_RETURN_MILLIS -
+                                        METRO_RETURN_HOLD_MILLIS - 80f) / 200f).coerceIn(0f, 1f)
+                                    else -> 1f
+                                }
+                            }
                             .semantics { contentDescription = "All apps" }
                             .clickable { onShowAllApps() },
                         horizontalArrangement = Arrangement.End,
@@ -2435,13 +2926,8 @@ private fun StartTiles(
         // Loading and empty states live outside the swivel page above, so
         // they stay put while the tile page waits invisible for its content.
         if (pinnedApps.isEmpty()) {
-            if (appsLoading) {
-                MetroAppsLoading(
-                    accent = accentColor,
-                    phoneDots = startStyle == StartStyle.WindowsPhone81,
-                    modifier = Modifier.align(Alignment.Center).fillMaxSize()
-                )
-            } else {
+            // No "loading apps" screen: the cached list arrives almost at once, so stay quiet until then.
+            if (!appsLoading) {
                 // Everything is loaded and there really is nothing pinned:
                 // a quiet hint instead of the old error-looking message.
                 Column(
@@ -2457,7 +2943,7 @@ private fun StartTiles(
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Long-press an app in All apps and choose Pin to Start.",
-                        color = MetroTheme.colors.subtle,
+                        color = KvadrantTheme.colors.subtle,
                         fontFamily = MetroRegular,
                         fontSize = 14.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -2503,44 +2989,6 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.detectTi
     }
 }
 
-private data class TilePlacement(
-    val row: Int,
-    val column: Int,
-    val columns: Int,
-    val rows: Int
-)
-
-private fun calculateTilePlacements(sizes: List<TileSize>): List<TilePlacement> {
-    val occupied = mutableListOf<MutableList<Boolean>>()
-    return sizes.map { tileSize ->
-        var row = 0
-        var column: Int
-        while (true) {
-            column = 0
-            var found = false
-            while (column + tileSize.columns <= START_GRID_COLUMNS) {
-                while (occupied.size < row + tileSize.rows) {
-                    occupied += MutableList(START_GRID_COLUMNS) { false }
-                }
-                val free = (row until row + tileSize.rows).all { r ->
-                    (column until column + tileSize.columns).all { c -> !occupied[r][c] }
-                }
-                if (free) {
-                    found = true
-                    break
-                }
-                column++
-            }
-            if (found) break
-            row++
-        }
-        for (r in row until row + tileSize.rows) {
-            for (c in column until column + tileSize.columns) occupied[r][c] = true
-        }
-        TilePlacement(row, column, tileSize.columns, tileSize.rows)
-    }
-}
-
 @Composable
 private fun Modifier.tileWiggle(index: Int): Modifier {
     val transition = rememberInfiniteTransition(label = "tile-wiggle-$index")
@@ -2558,6 +3006,7 @@ private fun Modifier.tileWiggle(index: Int): Modifier {
 
 @Composable
 private fun LauncherTile(
+    motion: LauncherMotionState,
     animationsActive: Boolean,
     app: LauncherApp,
     kind: TileKind,
@@ -2573,6 +3022,7 @@ private fun LauncherTile(
     wallpaperRootSize: IntSize,
     accentColor: Color,
     startStyle: StartStyle,
+    tileTransparencyMode: TileTransparencyMode,
     hazeState: HazeState? = null,
     tileSize: TileSize,
     showLabel: Boolean,
@@ -2593,29 +3043,50 @@ private fun LauncherTile(
             delay(60_000L - nowMillis % 60_000L)
         }
     }
+    var clockShowsDate by remember(app.pinKey()) { mutableStateOf(false) }
+    LaunchedEffect(animationsActive, startStyle, kind, tileSize) {
+        if (!animationsActive || startStyle != StartStyle.WindowsPhone81 ||
+            kind != TileKind.Clock || tileSize == TileSize.Small) {
+            clockShowsDate = false
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(7_000L)
+            clockShowsDate = !clockShowsDate
+        }
+    }
     val musicState = musicSessions[app.packageName]
     val serinaTile = app.packageName == "com.example.serina"
+    val tubeTile = app.packageName == SPARTAN_TUBE_PACKAGE
+    val tubeVideo = if (tubeTile && tileSize != TileSize.Small) rememberTubeVideo(animationsActive) else null
     val pinnedShortcut = app.packageName == PinnedShortcutStore.PACKAGE
+    val socialTileStyle = socialNotificationTileStyleFor(app)
     // Pinned contacts keep their photo face in every state, like the reference
     // (edit mode just overlays the unpin/resize badges on the same face).
-    val liveContent = pinnedShortcut ||
-        (!editing && (tileSize != TileSize.Small || kind == TileKind.Calendar || serinaTile) &&
+    val liveContent = pinnedShortcut || tubeTile ||
+        ((tileSize != TileSize.Small || kind == TileKind.Calendar || serinaTile) &&
             (serinaTile || kind == TileKind.Clock || kind == TileKind.Calendar ||
                 kind == TileKind.Weather || kind == TileKind.People || kind == TileKind.Photos ||
-                (kind == TileKind.Music && musicState != null)))
-    val notificationFaceAvailable = !editing && tileSize != TileSize.Small &&
-        notificationPreview != null && !(kind == TileKind.Music && musicState != null)
-    val flipProgress = rememberNotificationTileFlip(
-        key = app.pinKey(),
-        preview = notificationPreview.takeIf { notificationFaceAvailable },
-        active = animationsActive
-    )
+                kind == TileKind.Music))
+    val customNotificationTile = pinnedShortcut || tubeTile || serinaTile || socialTileStyle != null ||
+        kind == TileKind.Messages || kind == TileKind.Calendar || kind == TileKind.Clock ||
+        kind == TileKind.Weather || kind == TileKind.People || kind == TileKind.Photos || kind == TileKind.Music
+    val standardNotificationTile = notificationPreview != null && !customNotificationTile
+    val notificationFaceAvailable = tileSize != TileSize.Small && notificationPreview != null &&
+        socialTileStyle != null
+    val flipTileActive = (notificationFaceAvailable || tubeVideo != null) && animationsActive
     val showLiveContent = liveContent
     val coversOwnFace = liveContent &&
         (kind == TileKind.Photos || kind == TileKind.Weather || kind == TileKind.People)
+    val modernPeopleTile = kind == TileKind.People && PeopleTileStyles.current == PeopleTileStyle.Windows10Mobile
     val peopleShowsWallpaper = liveContent && kind == TileKind.People && wallpaperImage != null
-    val tileColor = if (folderContent != null) accentColor else appBrandFor(app)?.color ?: accentColor
-    val isBrandTile = folderContent == null && appBrandFor(app) != null
+    val tileColor = when {
+        folderContent != null -> accentColor
+        socialTileStyle == SocialNotificationTileStyle.Messenger -> MESSENGER_TILE_BLUE
+        kind == TileKind.Calendar -> accentColor
+        else -> appBrandFor(app)?.color ?: accentColor
+    }
+    val isBrandTile = folderContent == null && (appBrandFor(app) != null || socialTileStyle != null || tubeTile)
     // Circles paint themselves. The glass plate is still the tile background when blur is on.
     val glass = hazeState?.takeIf { (!coversOwnFace || kind == TileKind.People) && !isBrandTile }
     val dateTime = remember(nowMillis) {
@@ -2661,23 +3132,348 @@ private fun LauncherTile(
         if (!editing && pressFraction != null) 0.95f else 1f,
         pressSpec, label = "tile-press-scale"
     )
-    val trackWallpaper = startStyle == StartStyle.WindowsPhone81 && wallpaperImage != null
+    val trackWallpaper = tileTransparencyMode == TileTransparencyMode.WindowsPhone81 && wallpaperImage != null
     val tileKey = app.pinKey()
     var tileWindowPos by remember { mutableStateOf(Offset.Zero) }
-    val screenHeightPx = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp *
-        androidx.compose.ui.platform.LocalDensity.current.density
+    var tileRootPos by remember { mutableStateOf(Offset.Zero) }
+    var tileCoordinates by remember { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) }
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val pixelsPerDp = androidx.compose.ui.platform.LocalDensity.current.density
+    val screenHeightPx = configuration.screenHeightDp * pixelsPerDp
+    val screenWidthPx = configuration.screenWidthDp * pixelsPerDp
+    val handleTileClick = {
+        motion.tappedKey = tileKey
+        motion.tappedCenter = Offset.Zero
+        tileCoordinates?.takeIf { it.isAttached && it.size.width > 0 && it.size.height > 0 }?.let {
+            val size = it.size
+            motion.tappedCenter = it.localToRoot(Offset(size.width / 2f, size.height / 2f))
+        }
+        onClick()
+    }
+      val tileWallpaper = wallpaperImage?.takeIf {
+          tileTransparencyMode == TileTransparencyMode.WindowsPhone81 && !isBrandTile &&
+              !(liveContent && kind == TileKind.Photos)
+      }
+      val wallpaperInTile = tileWallpaper != null
+      val tileFrontContent: @Composable BoxScope.() -> Unit = {
+        // Title size is ours, not the library tile's: its one-size formula
+        // made medium-tile titles as big as large ones. Windows 10 Mobile
+        // keeps them small — clear, but quiet.
+        val titleSize = when (tileSize) {
+            TileSize.Medium -> 13.sp
+            TileSize.Wide -> 14.sp
+            TileSize.Large -> 16.sp
+            TileSize.Small -> 12.sp
+        }
+        // Phone tile shows the carrier at bottom-left, like W10M ("T-Mobile").
+        val tileTitle = if (tileKindForApp(app) == TileKind.Phone) CarrierName.current ?: app.label else app.label
+        val messagingTile = kind == TileKind.Messages
+        if (showLabel && !showLiveContent && !wallpaperInTile && !messagingTile && !standardNotificationTile) {
+            Text(
+                text = tileTitle,
+                color = Color.White,
+                fontFamily = MetroRegular,
+                fontSize = titleSize,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+            )
+        }
+        if (wallpaperInTile) {
+            if (showLabel && !showLiveContent && !messagingTile && !standardNotificationTile) {
+                Text(
+                    text = tileTitle,
+                    color = Color.White,
+                    fontFamily = MetroRegular,
+                    fontSize = titleSize,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                )
+            }
+        }
+        if (folderContent != null) {
+            folderContent()
+        } else if (liveContent && pinnedShortcut) {
+            val tileContext = androidx.compose.ui.platform.LocalContext.current
+            val (phone, email) = remember(app.pinKey()) {
+                PinnedShortcutStore.detailsFor(tileContext, app.pinKey())
+            }
+            PinnedShortcutTileContent(
+                app = app,
+                accentColor = accentColor,
+                tileSize = tileSize,
+                animationsActive = animationsActive,
+                phone = phone,
+                email = email,
+                classic = startStyle == StartStyle.WindowsPhone81,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (tubeTile) {
+            TubeTileFront(small = tileSize == TileSize.Small, modifier = Modifier.fillMaxSize())
+        } else if (liveContent && serinaTile) {
+            SerinaTileContent(
+                animationsActive = animationsActive,
+                label = app.label.takeIf { showLabel && tileSize != TileSize.Small },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (liveContent && kind == TileKind.Photos) {
+            PhotosTileContent(
+                animationsActive = animationsActive,
+                state = photosTileState,
+                tileLabel = app.label,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (liveContent && kind == TileKind.People) {
+            PeopleTileContent(
+                animationsActive = animationsActive,
+                state = peopleTileState,
+                accentColor = accentColor,
+                onWallpaper = peopleShowsWallpaper,
+                insideBorder = glass != null,
+                label = app.label.takeIf { showLabel && tileSize != TileSize.Small },
+                labelSize = titleSize,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (liveContent && kind == TileKind.Calendar) {
+            CalendarTileContent(dateTime.toLocalDate(), app.label, Modifier.fillMaxSize(), animationsActive)
+        } else if (liveContent && kind == TileKind.Weather) {
+            WeatherTileContent(weatherTileState, Modifier.fillMaxSize(), animationsActive)
+        } else if (liveContent && kind == TileKind.Music) {
+            MusicTileContent(
+                state = musicState ?: MusicTileState(null, null, null, false),
+                tileLabel = app.label,
+                appIcon = app.icon,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (liveContent) {
+            Column(
+                modifier = Modifier
+                    .align(if (kind == TileKind.Clock && tileSize == TileSize.Medium) Alignment.Center else Alignment.CenterStart)
+                    .padding(horizontal = if (kind == TileKind.Clock && tileSize == TileSize.Medium) 4.dp else 16.dp)
+                    // Classic clock: the faces slide across the whole tile, not a text-sized window.
+                    .then(if (kind == TileKind.Clock && startStyle == StartStyle.WindowsPhone81) Modifier.fillMaxSize() else Modifier),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                when (kind) {
+                    TileKind.Weather -> Unit
+                    TileKind.Photos -> Unit
+                    TileKind.People -> Unit
+                    TileKind.Clock -> {
+                    val timeOnly = tileSize == TileSize.Medium
+                    if (startStyle == StartStyle.WindowsPhone81) {
+                        AnimatedContent(
+                            targetState = clockShowsDate,
+                            transitionSpec = {
+                                val direction = if (targetState) 1 else -1
+                                // WP slide: both faces travel together, no fade.
+                                slideInVertically(tween(WP_SLIDE_MILLIS, easing = WpSlideEasing)) { direction * it } togetherWith
+                                    slideOutVertically(tween(WP_SLIDE_MILLIS, easing = WpSlideEasing)) { -direction * it }
+                            },
+                            label = "clock-live-face",
+                            modifier = Modifier.fillMaxSize(),
+                        ) { showDate ->
+                          // The face fills the tile (so it slides edge to edge); the text sits centred in it.
+                          Box(Modifier.fillMaxSize(), contentAlignment = if (timeOnly) Alignment.Center else Alignment.CenterStart) {
+                            if (showDate) Text("$dayText\n$dateText", color = Color.White,
+                                fontFamily = MetroRegular, fontSize = if (timeOnly) 15.sp else 14.sp, maxLines = 2,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                            else AnimatedTileText(timeText,
+                                (width.value * 0.22f).coerceIn(22f, 30f).sp, 1)
+                          }
+                        }
+                    } else {
+                        AnimatedTileText(
+                            text = timeText,
+                            fontSize = if (timeOnly) (width.value * 0.22f).coerceIn(22f, 30f).sp else 34.sp,
+                            maxLines = 1
+                        )
+                        if (!timeOnly) Text(
+                            text = "$dayText, $dateText",
+                            color = Color.White,
+                            fontFamily = MetroRegular,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    }
+                    TileKind.Calendar -> Unit
+                    else -> Unit
+                }
+            }
+        } else if (messagingTile) {
+            MessagingNotificationTileContent(
+                preview = notificationPreview,
+                label = app.label,
+                showLabel = showLabel && tileSize != TileSize.Small,
+                color = if (wallpaperInTile || glass != null) Color.Transparent else
+                    tileColor.copy(alpha = brandTileAlpha(tileTransparencyMode.tileAlpha, isBrandTile)),
+                count = notificationCount,
+                active = animationsActive,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (standardNotificationTile) {
+            MessagingNotificationTileContent(
+                preview = notificationPreview,
+                label = app.label,
+                showLabel = showLabel && tileSize != TileSize.Small,
+                color = if (wallpaperInTile || glass != null) Color.Transparent else
+                    tileColor.copy(alpha = brandTileAlpha(tileTransparencyMode.tileAlpha, isBrandTile)),
+                count = notificationCount,
+                appIcon = app.icon,
+                active = animationsActive,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            val iconSize = if (kind == TileKind.Messages) {
+                when (tileSize) {
+                    TileSize.Small -> 44.dp
+                    TileSize.Medium -> if (notificationCount >= 10) 50.dp else 68.dp
+                    TileSize.Wide -> 76.dp
+                    TileSize.Large -> 96.dp
+                }
+            } else {
+                when (tileSize) {
+                    TileSize.Small -> 28.dp
+                    TileSize.Medium -> 42.dp
+                    TileSize.Wide -> 48.dp
+                    TileSize.Large -> 64.dp
+                }
+            }
+            // WP8.1/W10M: icon shifts left with the count to its right, the pair centred in the tile.
+            // Small tiles keep the icon nearly full size beside the count.
+            val showLargeNotificationCount = notificationCount > 0
+            val rowIconSize = if (tileSize == TileSize.Small) when {
+                notificationCount > 99 -> 24.dp
+                kind == TileKind.Messages && notificationCount < 10 -> 38.dp
+                notificationCount < 10 -> 32.dp
+                else -> 28.dp
+            } else iconSize
+            if (showLargeNotificationCount) {
+                Row(
+                    modifier = Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (tileSize == TileSize.Small) 3.dp else 8.dp)
+                ) {
+                    if (kind != TileKind.Messages && IconPacks.resolved(app.packageName, app.activityName) != null) {
+                        LauncherAppIcon(app, Modifier.size(rowIconSize))
+                    } else if (kind == TileKind.Music) {
+                        LauncherAppIcon(app, Modifier.size(rowIconSize))
+                    } else if (kind == TileKind.Messages) {
+                        MessagingTileIcon(notificationCount, Modifier.size(rowIconSize))
+                    } else if (appBrandFor(app) != null || kind == TileKind.Apps) {
+                        LauncherAppIcon(app, Modifier.size(rowIconSize))
+                    } else {
+                        MetroTileIcon(kind, Modifier.size(rowIconSize))
+                    }
+                    AnimatedContent(
+                        targetState = notificationCount,
+                        transitionSpec = {
+                            (slideInVertically { it } + fadeIn()) togetherWith
+                                (slideOutVertically { -it } + fadeOut())
+                        },
+                        label = "tile-notification-count"
+                    ) { count ->
+                        Text(
+                            text = if (count > 99) "99+" else count.toString(),
+                            color = Color.White,
+                            fontFamily = MetroRegular,
+                            fontSize = when (tileSize) {
+                                TileSize.Medium -> 34.sp
+                                TileSize.Wide -> 40.sp
+                                TileSize.Large -> 48.sp
+                                TileSize.Small -> if (count > 99) 17.sp else 23.sp
+                            },
+                            maxLines = 1,
+                            lineHeight = 26.sp,
+                            modifier = if (kind == TileKind.Messages && count < 10 && tileSize != TileSize.Small)
+                                Modifier.offset(x = (-10).dp) else Modifier
+                        )
+                    }
+                }
+            } else {
+                // Small tiles get a larger icon.
+                val displayIconSize = if (tileSize == TileSize.Small && kind != TileKind.Messages) 36.dp else iconSize
+                val iconModifier = Modifier
+                    .size(displayIconSize)
+                    .align(
+                        Alignment.Center
+                    )
+                    .then(
+                        Modifier
+                    )
+                if (kind != TileKind.Messages && IconPacks.resolved(app.packageName, app.activityName) != null) {
+                    LauncherAppIcon(app, iconModifier)
+                } else if (kind == TileKind.Music) {
+                    LauncherAppIcon(app, iconModifier)
+                } else if (kind == TileKind.Messages) {
+                    MessagingTileIcon(notificationCount, iconModifier)
+                } else if (appBrandFor(app) != null || kind == TileKind.Apps) {
+                    LauncherAppIcon(app, iconModifier)
+                } else {
+                    MetroTileIcon(
+                        kind = kind,
+                        modifier = iconModifier
+                    )
+                }
+            }
+        }
+        if (notificationCount > 0 && !editing && showLiveContent && kind != TileKind.Calendar) {
+            AnimatedContent(
+                targetState = notificationCount,
+                transitionSpec = {
+                    (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
+                },
+                label = "notification-count",
+                modifier = Modifier.align(Alignment.BottomEnd)
+                    .padding(end = if (tileSize == TileSize.Small) 4.dp else 8.dp,
+                        bottom = if (tileSize == TileSize.Small) 1.dp else 4.dp)
+            ) { count ->
+                Text(
+                    text = if (count > 99) "99+" else count.toString(),
+                    color = Color.White,
+                    fontFamily = MetroRegular,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    fontSize = if (tileSize == TileSize.Small) 12.sp else 15.sp,
+                    maxLines = 1
+                )
+            }
+        }
+      }
     Box(
         Modifier
             .fillMaxSize()
             .onGloballyPositioned {
+                tileCoordinates = it
                 pressedSize = it.size
                 tileWindowPos = it.positionInWindow()
+                tileRootPos = it.positionInRoot()
             }
             .graphicsLayer {
+                if (startStyle == StartStyle.WindowsPhone81) {
+                    val progress = motion.progress.value
+                    val phase = motion.phase
+                    if ((phase == LauncherMotionPhase.Entering || phase == LauncherMotionPhase.Exiting ||
+                            phase == LauncherMotionPhase.Returning || phase == LauncherMotionPhase.Unlocking) &&
+                        screenHeightPx > 0f && screenWidthPx > 0f) {
+                        val row = (tileWindowPos.y / screenHeightPx).coerceIn(0f, 1f)
+                        val column = (tileWindowPos.x / screenWidthPx).coerceIn(0f, 1f)
+                        // Hinge on the screen's left edge, not the tile's own.
+                        val pivot = if (pressedSize.width > 0) -tileWindowPos.x / pressedSize.width else 0f
+                        classicTileTurnstile(progress, row, column, motion.tappedKey == tileKey,
+                            exiting = phase == LauncherMotionPhase.Exiting, pivotX = pivot)
+                    }
+                    return@graphicsLayer
+                }
                 // W10M unlock entrance: each tile swings in on its left
                 // edge, staggered top to bottom and a touch left to right.
-                val u = MetroSheet.unlock.value
-                if (u < 1f && screenHeightPx > 0f) {
+                val u = motion.progress.value
+                if (motion.phase == LauncherMotionPhase.Unlocking && u < 1f && screenHeightPx > 0f) {
                     val rowF = (tileWindowPos.y / screenHeightPx).coerceIn(0f, 1f)
                     val colF = (tileWindowPos.x / (screenHeightPx * 0.46f)).coerceIn(0f, 1f)
                     val start = rowF * 0.42f + colF * 0.12f
@@ -2689,51 +3485,57 @@ private fun LauncherTile(
                 }
             }
             .graphicsLayer {
+                if (startStyle == StartStyle.WindowsPhone81) return@graphicsLayer
                 // W10M dive, per tile: rows fade out top first as the
                 // sheet zooms; the tapped tile goes last.
                 // Tapped tile is the focal point: it stays crisp and leads
                 // the dive slightly ahead; the rest fade by row with a
-                // slight perspective push away from it. The return replays
-                // the push, settling every tile at once.
+                // slight perspective push away from it. The return fades
+                // the tiles back in, bottom row first, after a black hold.
                 // Pre-warm: keep each tile's offscreen layer allocated at
                 // rest so the first dive frames don't pay for creating them.
                 // An offscreen layer clips to the tile, which cropped the edit-mode
                 // corner buttons; skip it while editing (nothing dives then).
                 compositingStrategy = if (editing) androidx.compose.ui.graphics.CompositingStrategy.Auto
                     else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                val v = MetroSheet.progress()
-                if (v > 1f && screenHeightPx > 0f && pressedSize.width > 0) {
-                    val center = tileWindowPos + Offset(pressedSize.width / 2f, pressedSize.height / 2f)
+                val v = motion.progress.value
+                if (motion.phase == LauncherMotionPhase.Exiting && screenHeightPx > 0f && pressedSize.width > 0) {
+                    val center = tileRootPos + Offset(pressedSize.width / 2f, pressedSize.height / 2f)
                     val screenW = screenHeightPx * 0.46f
-                    val dx = ((center.x - MetroSheet.tappedCenter.x) / screenW).coerceIn(-1.5f, 1.5f)
-                    val dy = ((center.y - MetroSheet.tappedCenter.y) / screenHeightPx).coerceIn(-1f, 1f)
-                    val tapped = MetroSheet.tappedKey == tileKey
-                    val local = if (MetroSheet.exiting) {
-                        val rowF = (center.y / screenHeightPx).coerceIn(0f, 1f)
-                        val start = if (tapped) 0.6f else rowF * 0.25f
-                        FastOutSlowInEasing.transform(((v - 1f - start) / (if (tapped) 0.3f else 0.5f)).coerceIn(0f, 1f))
-                    } else FastOutSlowInEasing.transform(((v - 1f) / 0.35f).coerceIn(0f, 1f))
-                    val travel = FastOutSlowInEasing.transform((v - 1f).coerceIn(0f, 1f))
+                    val dx = ((center.x - motion.tappedCenter.x) / screenW).coerceIn(-1.5f, 1.5f)
+                    val dy = ((center.y - motion.tappedCenter.y) / screenHeightPx).coerceIn(-1f, 1f)
+                    val tapped = motion.tappedKey == tileKey
+                    // Others are gone by ~45%; the tapped tile stays bright
+                    // alone on black until 75%, then fades out linearly.
+                    val rowF = (center.y / screenHeightPx).coerceIn(0f, 1f)
+                    val local = if (tapped) ((v - 0.75f) / 0.25f).coerceIn(0f, 1f)
+                        else FastOutSlowInEasing.transform(((v - rowF * 0.15f) / 0.3f).coerceIn(0f, 1f))
+                    val travel = FastOutSlowInEasing.transform(v.coerceIn(0f, 1f))
                     cameraDistance = 9f * density
-                    if (tapped && MetroSheet.exiting) {
-                        val lead = 1f + 0.12f * travel
+                    if (tapped) {
+                        val lead = 1f + 0.05f * travel
                         scaleX = lead; scaleY = lead
                     } else {
-                        val push = 1f + 0.08f * local
+                        val push = 1f + 0.04f * local
                         scaleX = push; scaleY = push
-                        rotationY = dx * 14f * local
-                        rotationX = -dy * 18f * local
-                        translationX = dx * 24f * density * local
-                        translationY = dy * 24f * density * local
+                        rotationY = dx * 6f * local
+                        rotationX = -dy * 8f * local
+                        translationX = dx * 10f * density * local
+                        translationY = dy * 10f * density * local
                     }
                     alpha = 1f - local
+                } else if (motion.phase == LauncherMotionPhase.Returning && screenHeightPx > 0f) {
+                    // Back to Start: black hold, then fade in bottom row first.
+                    val rowF = ((tileRootPos.y + pressedSize.height / 2f) / screenHeightPx).coerceIn(0f, 1f)
+                    val delay = METRO_RETURN_HOLD_MILLIS + (1f - rowF) * 80f
+                    alpha = FastOutSlowInEasing.transform(((v * METRO_RETURN_MILLIS - delay) / 200f).coerceIn(0f, 1f))
                 }
             }
             .graphicsLayer {
-                rotationX = pressRotationX
-                rotationY = pressRotationY
-                scaleX = pressScale
-                scaleY = pressScale
+                rotationX = if (flipTileActive) 0f else pressRotationX
+                rotationY = if (flipTileActive) 0f else pressRotationY
+                scaleX = if (flipTileActive) 1f else pressScale
+                scaleY = if (flipTileActive) 1f else pressScale
                 cameraDistance = 16f * density
             }
             .pointerInput(Unit) {
@@ -2742,14 +3544,12 @@ private fun LauncherTile(
                         val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull()
                             ?: continue
                         pressedAt = if (change.pressed) change.position else null
-                        MetroSheet.pressing = change.pressed
+                        motion.pressing = change.pressed
                     }
                 }
             }
-            .clickable(onClick = {
-                MetroSheet.tappedKey = tileKey
-                MetroSheet.tappedCenter = tileWindowPos + Offset(pressedSize.width / 2f, pressedSize.height / 2f)
-                onClick()
+            .clickable(enabled = !flipTileActive, onClick = {
+                handleTileClick()
             })
             .then(
                 if (trackWallpaper) {
@@ -2761,14 +3561,15 @@ private fun LauncherTile(
           // Cheap blur from finger-down through the dive/return: the
           // full-quality pass re-renders every frame while tiles move.
           Box(Modifier.fillMaxSize().windowsGlassTile(tileColor, glass,
-              if (MetroSheet.frozen) dev.chrisbanes.haze.HazePerformanceMode.Performance else null))
+              if (motion.frozen) dev.chrisbanes.haze.HazePerformanceMode.Performance else null))
       }
-      Box(Modifier.fillMaxSize().clipToBounds()) {
-        val tileWallpaper = wallpaperImage?.takeIf {
-            startStyle == StartStyle.WindowsPhone81 && !isBrandTile &&
-                !(liveContent && kind == TileKind.Photos)
-        }
-        val wallpaperInTile = tileWallpaper != null
+      Box(Modifier.fillMaxSize().clipToBounds().background(
+          if (glass != null || (coversOwnFace && !notificationFaceAvailable && !modernPeopleTile)) Color.Transparent
+          else tileColor.copy(alpha = when {
+              wallpaperInTile -> 0f
+              else -> brandTileAlpha(tileTransparencyMode.tileAlpha, isBrandTile)
+          })
+      )) {
         tileWallpaper?.let { image ->
             Canvas(Modifier.fillMaxSize()) {
                 if (wallpaperRootSize.width > 0 && wallpaperRootSize.height > 0) {
@@ -2803,255 +3604,41 @@ private fun LauncherTile(
             }
             Box(
                 Modifier.fillMaxSize().background(
+                    // WP8.1 shows the photo through tiles almost at full brightness; only a
+                    // light shade, a little deeper along the bottom so labels stay readable.
                     androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.55f),
-                        0.65f to Color.Black.copy(alpha = 0.55f),
-                        1f to Color.Black.copy(alpha = 0.72f)
+                        0f to Color.Black.copy(alpha = 0.10f),
+                        0.55f to Color.Black.copy(alpha = 0.10f),
+                        1f to Color.Black.copy(alpha = 0.40f)
                     )
                 )
             )
         }
-      Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                translationY = -flipProgress.value * size.height
-            }
-            .clipToBounds()
-      ) {
-        // Title size is ours, not the library tile's: its one-size formula
-        // made medium-tile titles as big as large ones. Windows 10 Mobile
-        // keeps them small — clear, but quiet.
-        val titleSize = when (tileSize) {
-            TileSize.Medium -> 13.sp
-            TileSize.Wide -> 14.sp
-            TileSize.Large -> 16.sp
-            TileSize.Small -> 12.sp
-        }
-        Tile(
-            label = "",
-            color = if (wallpaperInTile || glass != null) Color.Transparent else
-                tileColor.copy(alpha = brandTileAlpha(startStyle.tileAlpha, isBrandTile)),
-            w = width,
-            h = height,
-            glyph = null
-        ) {
-            onClick()
-        }
-        // Phone tile shows the carrier at bottom-left, like W10M ("T-Mobile").
-        val tileTitle = if (tileKindForApp(app) == TileKind.Phone) CarrierName.current ?: app.label else app.label
-        if (showLabel && !showLiveContent && !wallpaperInTile) {
-            Text(
-                text = tileTitle,
-                color = Color.White,
-                fontFamily = MetroRegular,
-                fontSize = titleSize,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(10.dp)
-            )
-        }
-        if (wallpaperInTile) {
-            if (showLabel && !showLiveContent) {
-                Text(
-                    text = tileTitle,
-                    color = Color.White,
-                    fontFamily = MetroRegular,
-                    fontSize = titleSize,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                )
-            }
-        }
-        if (folderContent != null) {
-            folderContent()
-        } else if (liveContent && pinnedShortcut) {
-            val tileContext = androidx.compose.ui.platform.LocalContext.current
-            val (phone, email) = remember(app.pinKey()) {
-                PinnedShortcutStore.detailsFor(tileContext, app.pinKey())
-            }
-            PinnedShortcutTileContent(
-                app = app,
-                accentColor = accentColor,
-                tileSize = tileSize,
-                animationsActive = animationsActive && !editing,
-                phone = phone,
-                email = email,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (liveContent && serinaTile) {
-            SerinaTileContent(
-                animationsActive = animationsActive,
-                label = app.label.takeIf { showLabel && tileSize != TileSize.Small },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (liveContent && kind == TileKind.Photos) {
-            PhotosTileContent(
-                animationsActive = animationsActive,
-                state = photosTileState,
-                tileLabel = app.label,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (liveContent && kind == TileKind.People) {
-            PeopleTileContent(
-                animationsActive = animationsActive,
-                state = peopleTileState,
-                accentColor = accentColor,
-                onWallpaper = peopleShowsWallpaper,
-                insideBorder = glass != null,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (liveContent && kind == TileKind.Calendar) {
-            CalendarTileContent(dateTime.toLocalDate(), app.label, Modifier.fillMaxSize(), animationsActive)
-        } else if (liveContent && kind == TileKind.Weather) {
-            WeatherTileContent(weatherTileState, Modifier.fillMaxSize(), animationsActive)
-        } else if (liveContent && kind == TileKind.Music) {
-            MusicTileContent(
-                state = requireNotNull(musicState),
-                tileLabel = app.label,
-                animationsActive = animationsActive,
-                classic = startStyle == StartStyle.WindowsPhone81,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else if (liveContent) {
-            Column(
-                modifier = Modifier
-                    .align(if (kind == TileKind.Clock && tileSize == TileSize.Medium) Alignment.Center else Alignment.CenterStart)
-                    .padding(horizontal = if (kind == TileKind.Clock && tileSize == TileSize.Medium) 4.dp else 16.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                when (kind) {
-                    TileKind.Weather -> Unit
-                    TileKind.Photos -> Unit
-                    TileKind.People -> Unit
-                    TileKind.Clock -> {
-                    val timeOnly = tileSize == TileSize.Medium
-                    AnimatedTileText(
-                        text = timeText,
-                        fontSize = if (timeOnly) (width.value * 0.22f).coerceIn(22f, 30f).sp else 34.sp,
-                        maxLines = 1
-                    )
-                    if (!timeOnly) Text(
-                        text = "$dayText, $dateText",
-                        color = Color.White,
-                        fontFamily = MetroRegular,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    }
-                    TileKind.Calendar -> Unit
-                    else -> Unit
-                }
-            }
-        } else {
-            val iconSize = if (kind == TileKind.Messages) {
-                when (tileSize) {
-                    TileSize.Small -> 44.dp
-                    TileSize.Medium -> if (notificationCount >= 10) 50.dp else 68.dp
-                    TileSize.Wide -> 76.dp
-                    TileSize.Large -> 96.dp
-                }
-            } else {
-                when (tileSize) {
-                    TileSize.Small -> 28.dp
-                    TileSize.Medium -> 42.dp
-                    TileSize.Wide -> 48.dp
-                    TileSize.Large -> 64.dp
-                }
-            }
-            // WP8.1/W10M: icon shifts left with the count to its right, the pair centred in the tile.
-            val showLargeNotificationCount = notificationCount > 0
-            val rowIconSize = if (tileSize == TileSize.Small) (if (kind == TileKind.Messages) 26.dp else 22.dp) else iconSize
-            if (showLargeNotificationCount) {
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (tileSize == TileSize.Small) 3.dp else 8.dp)
-                ) {
-                    if (kind != TileKind.Messages && IconPacks.resolved(app.packageName, app.activityName) != null) {
-                        LauncherAppIcon(app, Modifier.size(rowIconSize))
-                    } else if (kind == TileKind.Music) {
-                        MetroMusicGlyph(Modifier.size(rowIconSize), classic = startStyle == StartStyle.WindowsPhone81)
-                    } else if (kind == TileKind.Messages) {
-                        MessagingTileIcon(notificationCount, Modifier.size(rowIconSize))
-                    } else if (appBrandFor(app) != null || kind == TileKind.Apps) {
-                        LauncherAppIcon(app, Modifier.size(rowIconSize))
-                    } else {
-                        MetroTileIcon(kind, Modifier.size(rowIconSize))
-                    }
-                    AnimatedContent(
-                        targetState = notificationCount,
-                        transitionSpec = {
-                            (slideInVertically { it } + fadeIn()) togetherWith
-                                (slideOutVertically { -it } + fadeOut())
-                        },
-                        label = "tile-notification-count"
-                    ) { count ->
-                        Text(
-                            text = if (count > 99) "99+" else count.toString(),
-                            color = Color.White,
-                            fontFamily = MetroRegular,
-                            fontSize = when (tileSize) {
-                                TileSize.Medium -> 34.sp
-                                TileSize.Wide -> 40.sp
-                                TileSize.Large -> 48.sp
-                                TileSize.Small -> if (count > 99) 17.sp else 23.sp
-                            },
-                            maxLines = 1,
-                            lineHeight = 26.sp,
-                            modifier = if (kind == TileKind.Messages && count < 10 && tileSize != TileSize.Small)
-                                Modifier.offset(x = (-10).dp) else Modifier
-                        )
-                    }
-                }
-            } else {
-                // Small tiles get a larger icon, unless a notification badge has
-                // claimed the corner — that layout keeps its current size.
-                val displayIconSize = if (tileSize == TileSize.Small && kind != TileKind.Messages) 36.dp else iconSize
-                val iconModifier = Modifier
-                    .size(displayIconSize)
-                    .align(
-                        Alignment.Center
-                    )
-                    .then(
-                        Modifier
-                    )
-                if (kind != TileKind.Messages && IconPacks.resolved(app.packageName, app.activityName) != null) {
-                    LauncherAppIcon(app, iconModifier)
-                } else if (kind == TileKind.Music) {
-                    MetroMusicGlyph(iconModifier, classic = startStyle == StartStyle.WindowsPhone81)
-                } else if (kind == TileKind.Messages) {
-                    MessagingTileIcon(notificationCount, iconModifier)
-                } else if (appBrandFor(app) != null || kind == TileKind.Apps) {
-                    LauncherAppIcon(app, iconModifier)
-                } else {
-                    MetroTileIcon(
-                        kind = kind,
-                        modifier = iconModifier
-                    )
-                }
-            }
-        }
-      }
-      if (notificationFaceAvailable) {
-          NotificationTileContent(
-              preview = requireNotNull(notificationPreview),
-              label = app.label,
-              color = if (wallpaperInTile || glass != null) Color.Transparent else
-                  tileColor.copy(alpha = brandTileAlpha(startStyle.tileAlpha, isBrandTile)),
-              count = notificationCount,
-              modifier = Modifier.fillMaxSize().graphicsLayer {
-                  translationY = (1f - flipProgress.value) * size.height
+
+      if (flipTileActive) {
+          KvadrantFlipTile(
+              size = tileSize.toKvadrantSize(),
+              modifier = Modifier.fillMaxSize(),
+              color = Color.Transparent,
+              seed = tileKey.hashCode(),
+              onClick = handleTileClick,
+              front = tileFrontContent,
+              back = {
+                  if (tubeVideo != null) TubeTileBack(tubeVideo, Modifier.fillMaxSize())
+                  else SocialNotificationTileContent(
+                      preview = requireNotNull(notificationPreview),
+                      style = requireNotNull(socialTileStyle),
+                      appIcon = app.icon,
+                      count = notificationCount,
+                      modifier = Modifier.fillMaxSize()
+                  )
               }
           )
+      } else {
+          Box(Modifier.fillMaxSize(), content = tileFrontContent)
       }
       }
+
         if (showEditControls) {
             val nextSize = tileSize.next()
             TileEditControls(
@@ -3064,29 +3651,7 @@ private fun LauncherTile(
                 insetEnd = editControlsInsetEnd
             )
         }
-        if (notificationCount > 0 && !editing && showLiveContent) {
-            // Live-content tiles: plain white count in the bottom-right corner: plain white count in the tile's bottom-right corner.
-            AnimatedContent(
-                targetState = notificationCount,
-                transitionSpec = {
-                    (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
-                },
-                label = "notification-count",
-                modifier = Modifier.align(Alignment.BottomEnd)
-                    .padding(end = if (tileSize == TileSize.Small) 4.dp else 8.dp,
-                        bottom = if (tileSize == TileSize.Small) 1.dp else 4.dp)
-                    .graphicsLayer { if (notificationFaceAvailable) alpha = 1f - flipProgress.value }
-            ) { count ->
-                Text(
-                    text = if (count > 99) "99+" else count.toString(),
-                    color = Color.White,
-                    fontFamily = MetroRegular,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                    fontSize = if (tileSize == TileSize.Small) 12.sp else 15.sp,
-                    maxLines = 1
-                )
-            }
-        }
+
     }
 }
 @Composable
@@ -3122,22 +3687,27 @@ private fun LauncherSettingsScreen(
     notificationAccessEnabled: Boolean,
     weather: WeatherTileState,
     weatherOptions: WeatherPreferences,
+    weatherSettingsRequest: Int,
     onWeatherOptionsChange: (WeatherPreferences) -> Unit,
     onRefreshWeather: () -> Unit,
     startStyle: StartStyle,
-    hasWallpaper: Boolean,
+    wallpaperImage: ImageBitmap?,
     wallpaperError: String?,
     onOpenWallpaperPicker: () -> Unit,
     onOpenNotificationSettings: () -> Unit,
     onClearWallpaper: () -> Unit,
+    onSetWallpaperFile: (java.io.File) -> Unit,
     onSelectAccent: (Color) -> Unit,
     onSelectStartStyle: (StartStyle) -> Unit,
+    tileTransparencyMode: TileTransparencyMode,
+    onSelectTileTransparency: (TileTransparencyMode) -> Unit,
     glassEnabled: Boolean,
     onGlassEnabledChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var selectedCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    val classic = startStyle == StartStyle.WindowsPhone81
     // The classic Windows Phone accent palette.
     val accentOptions = listOf(
         "Lime" to Color(0xFFA4C400),
@@ -3159,17 +3729,25 @@ private fun LauncherSettingsScreen(
         "Olive" to Color(0xFF6D8764),
         "Steel" to Color(0xFF647687),
         "Mauve" to Color(0xFF76608A),
-        "Sienna" to Color(0xFFA0522D)
+        "Taupe" to Color(0xFF87794E)
     )
 
     var navForward by remember { mutableStateOf(true) }
-    fun open(path: String) { navForward = true; selectedCategory = path }
+    fun open(path: String) {
+        navForward = true
+        selectedCategory = path
+    }
+    LaunchedEffect(weatherSettingsRequest) {
+        if (weatherSettingsRequest > 0) open("Extras/Weather")
+    }
     fun goBack() {
         navForward = false
-        selectedCategory = selectedCategory?.substringBeforeLast("/", "")?.ifEmpty { null }
+        // Classic pages sit straight under the menu, except the accent grid, which returns to start+theme.
+        selectedCategory = if (classic && selectedCategory?.let { it.endsWith("/Accents") || "/Pictures" in it } != true) null
+            else selectedCategory?.substringBeforeLast('/', "")?.ifEmpty { null }
     }
     BackHandler(enabled = selectedCategory != null) { goBack() }
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    androidx.compose.runtime.DisposableEffect(classic) {
         SettingsBack.handler = { if (selectedCategory != null) { goBack(); true } else false }
         onDispose { SettingsBack.handler = null }
     }
@@ -3182,63 +3760,160 @@ private fun LauncherSettingsScreen(
             context.startActivity(Intent(Settings.ACTION_SETTINGS))
         }
     }
+    fun androidSetting(title: String, description: String, action: String, inApplicationsTab: Boolean = false) =
+        SettingsMenuAction(title, description, inApplicationsTab) { openAndroidSettings(action) }
+
+    val categoryActions = mapOf(
+        MetroSettingsCategory.System to listOf(
+            androidSetting("Display", "Brightness, screen timeout, text size", Settings.ACTION_DISPLAY_SETTINGS),
+            SettingsMenuAction("Notifications & actions", "Quick actions and notification access") { open("System/Notifications & actions") },
+            SettingsMenuAction("Spartan Bar", "Status bar look and items") { open("System/Spartan Bar") },
+            SettingsMenuAction("Language", "Launcher display language") { open("System/Language") },
+            androidSetting("Battery", "Battery use and power saving", Settings.ACTION_BATTERY_SAVER_SETTINGS)
+        ),
+        MetroSettingsCategory.Devices to listOf(
+            androidSetting("Bluetooth", "Connect and manage devices", Settings.ACTION_BLUETOOTH_SETTINGS),
+            androidSetting("Camera permissions", "Choose which apps can use your camera",
+                Settings.ACTION_APPLICATION_SETTINGS, inApplicationsTab = true)
+        ),
+        MetroSettingsCategory.Network to listOf(
+            androidSetting("Wi-Fi", "Available networks and connections", Settings.ACTION_WIFI_SETTINGS),
+            androidSetting("Airplane mode & cellular", "Wireless and mobile network settings", Settings.ACTION_WIRELESS_SETTINGS)
+        ),
+        MetroSettingsCategory.Personalization to listOf(
+            SettingsMenuAction("Start", "Background photo, tile look and spacing, People tile") { open("Personalization/Start") },
+            SettingsMenuAction("Colors", "Accent color") { open("Personalization/Colors") },
+            androidSetting("Sounds", "Ringtones and notification sounds", Settings.ACTION_SOUND_SETTINGS),
+            SettingsMenuAction("Lock screen", "Background wallpaper, clock, Glance screen") { open("Personalization/Lock screen") },
+            SettingsMenuAction("TrueSight", "Windows Hello, face and fingerprint unlock, greeting, PIN") { open("Personalization/TrueSight") },
+            SettingsMenuAction("Themes", "Modern or classic launcher style") { open("Personalization/Themes") },
+            SettingsMenuAction("Icon pack", "Start and app list icons") { open("Personalization/Icon pack") }
+        ),
+        MetroSettingsCategory.Weather to listOf(
+            SettingsMenuAction("Weather", "Location, units, live tile background", inApplicationsTab = true) {
+                open("Extras/Weather")
+            },
+            SettingsMenuAction("Calendar live tile", "Allow calendar access in App permissions to show appointments",
+                inApplicationsTab = true) {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", context.packageName, null)))
+            }
+        ),
+        MetroSettingsCategory.Accounts to listOf(
+            androidSetting("Your accounts", "Manage accounts and sync", Settings.ACTION_SYNC_SETTINGS)
+        ),
+        MetroSettingsCategory.Language to listOf(
+            androidSetting("Date & time", "Time zone and automatic time", Settings.ACTION_DATE_SETTINGS),
+            androidSetting("Language", "Region and display language", Settings.ACTION_LOCALE_SETTINGS),
+            androidSetting("Keyboard", "Input methods and typing", Settings.ACTION_INPUT_METHOD_SETTINGS)
+        ),
+        MetroSettingsCategory.Accessibility to listOf(
+            androidSetting("Accessibility", "Text size, screen reader, and interaction", Settings.ACTION_ACCESSIBILITY_SETTINGS)
+        ),
+        MetroSettingsCategory.Privacy to listOf(
+            androidSetting("Location", "Location access and services", Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+            androidSetting("App permissions", "Manage access to your personal information",
+                Settings.ACTION_APPLICATION_SETTINGS, inApplicationsTab = true)
+        ),
+        MetroSettingsCategory.Security to listOf(
+            androidSetting("Security", "Device security and protection", Settings.ACTION_SECURITY_SETTINGS),
+            androidSetting("About your phone", "Device information and software updates", Settings.ACTION_DEVICE_INFO_SETTINGS)
+        )
+    )
+
+    val accentName = accentOptions.firstOrNull { it.second == accentColor }?.first ?: "Custom color"
+    /** WP8.1 order and names: start+theme first (start and colour on one page), then the familiar list. */
+    fun classicMenu(all: List<SettingsMenuAction>): List<SettingsMenuAction> {
+        val renamed = mapOf("Sounds" to "Ringtones & sounds", "Your accounts" to "Email & accounts",
+            "Battery" to "Battery saver", "Accessibility" to "Ease of access", "About your phone" to "About")
+        val order = listOf("Start & theme", "Ringtones & sounds", "Email & accounts", "Lock screen",
+            "Notifications & actions", "Wi-Fi", "Airplane mode & cellular", "Bluetooth", "Battery saver",
+            "Display", "Spartan Bar", "TrueSight", "Themes", "Icon pack", "Date & time", "Language",
+            "Keyboard", "Ease of access", "Location", "Security", "About")
+        val startTheme = SettingsMenuAction("Start & theme", accentName.lowercase()) { open("Personalization/Start & theme") }
+        val items = listOf(startTheme) + all.filterNot { it.title == "Start" || it.title == "Colors" }
+            .map { a -> renamed[a.title]?.let { a.copy(title = it) } ?: a }
+            // WP8.1 shows its own about page instead of handing off to Android's.
+            .map { a -> if (a.title == "About") a.copy(description = "phone information, software version") { open("System/About") } else a }
+        return items.sortedBy { order.indexOf(it.title).let { i -> if (i < 0) order.size else i } }
+    }
 
     val pageStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     androidx.compose.runtime.CompositionLocalProvider(LocalSettingsAccent provides accentColor) {
     AnimatedContent(
-        targetState = selectedCategory,
-        modifier = modifier.fillMaxSize().background(SettingsBackground),
+        targetState = selectedCategory?.takeIf { '/' in it },
+        modifier = modifier.fillMaxSize().background(if (classic) ClassicSettingsBackground else SettingsBackground),
         transitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
         label = "settings-page"
     ) { pageCategory ->
-        // W10M turnstile: pages swing on their left edge; the old page leaves first.
         val forward = navForward
+        val enterMillis = if (classic) KVADRANT_TURNSTILE_IN_MILLIS else 300
+        val leaveMillis = if (classic) KVADRANT_TURNSTILE_OUT_MILLIS else 150
+        val enterDelay = if (classic) 200 else 140
         val angle by transition.animateFloat(transitionSpec = {
-            if (targetState == EnterExitState.Visible) tween(300, delayMillis = 140, easing = MetroEnterEasing) else tween(150, easing = MetroExitEasing)
-        }, label = "turnstile") { st -> when (st) {
-            EnterExitState.PreEnter -> if (forward) -70f else 70f
-            EnterExitState.Visible -> 0f
-            EnterExitState.PostExit -> if (forward) 70f else -70f } }
-        val fade by transition.animateFloat(transitionSpec = {
-            if (targetState == EnterExitState.Visible) tween(120, delayMillis = 140) else tween(150) }, label = "turnstile-alpha") { if (it == EnterExitState.Visible) 1f else 0f }
-        Box(Modifier.fillMaxSize().graphicsLayer {
-            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, .5f); rotationY = angle; alpha = fade; cameraDistance = 10f * density
-        }) {
-        pageStates.SaveableStateProvider(pageCategory ?: "settings-home") {
-            if (pageCategory == null) {
-                MetroSettingsHome(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it },
-                    onCategory = { open(it.title) },
-                    accentColor = accentColor
-                )
+            if (targetState == EnterExitState.Visible) {
+                tween(enterMillis, delayMillis = enterDelay,
+                    easing = if (classic) KvadrantEasing.ExponentialOut6 else MetroEnterEasing)
             } else {
-                val segs = pageCategory.split("/")
-                MetroSettingsPage(segs.last(), accentColor, onBack = { goBack() }, iconCategory = segs.first(),
-                    parentTitle = if (segs.size > 1) segs.dropLast(1).last() else "Settings") {
-            when (pageCategory) {
-            "Extras" -> {
-                SettingsAction("Weather", "Location, units, live tile background", accentColor) { open("Extras/Weather") }
-                SettingsAction("Calendar live tile", "Allow calendar access in App permissions to show appointments", accentColor) {
-                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.fromParts("package", context.packageName, null)))
+                tween(leaveMillis, easing = if (classic) KvadrantEasing.ExponentialIn6 else MetroExitEasing)
+            }
+        }, label = "turnstile") { st -> when (st) {
+            EnterExitState.PreEnter -> if (classic) {
+                if (forward) CLASSIC_TURNSTILE_ENTER_ANGLE else CLASSIC_TURNSTILE_EXIT_ANGLE
+            } else if (forward) -70f else 70f
+            EnterExitState.Visible -> 0f
+            EnterExitState.PostExit -> if (classic) {
+                if (forward) CLASSIC_TURNSTILE_EXIT_ANGLE else CLASSIC_TURNSTILE_ENTER_ANGLE
+            } else if (forward) 70f else -70f } }
+        val fade by transition.animateFloat(transitionSpec = {
+            if (targetState == EnterExitState.Visible) tween(if (classic) enterMillis else 120, delayMillis = enterDelay)
+            else tween(leaveMillis)
+        }, label = "turnstile-alpha") { if (it == EnterExitState.Visible) 1f else 0f }
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            if (classic) {
+                classicTurnstilePose(angle, fade)
+            } else {
+                transformOrigin = TransformOrigin(0f, .5f)
+                rotationY = angle
+                alpha = fade
+                cameraDistance = 10f * density
+            }
+        }) {
+        val homeKey = if (classic) "classic-settings-home" else "settings-home"
+        pageStates.SaveableStateProvider(pageCategory ?: homeKey) {
+            if (pageCategory == null) {
+                if (classic) {
+                    ClassicSettingsMenu(classicMenu(categoryActions.values.flatten()))
+                } else {
+                    MetroSettingsMenu(
+                        query = searchQuery,
+                        onQueryChange = { searchQuery = it },
+                        accentColor = accentColor,
+                        actions = categoryActions,
+                        category = categoryActions.keys.firstOrNull { it.title == selectedCategory?.substringBefore('/') },
+                        onCategory = { open(it.title) }
+                    )
                 }
+            } else if (pageCategory.endsWith("/Accents")) {
+                ClassicAccentGrid(accentOptions) { color -> onSelectAccent(color); goBack() }
+            } else if (pageCategory.endsWith("/Pictures")) {
+                ClassicChoosePicture(StartBackgrounds.items.firstOrNull()?.let { StartBackgrounds.thumbs[it.thumbUrl] },
+                    onCameraRoll = { goBack(); onOpenWallpaperPicker() },
+                    onBackgrounds = { open("$pageCategory/Backgrounds") })
+            } else if (pageCategory.endsWith("/Pictures/Backgrounds")) {
+                ClassicBackgrounds(accentColor) { file ->
+                    onSetWallpaperFile(file)
+                    open(pageCategory.substringBefore("/Pictures"))
+                }
+            } else {
+                MetroSettingsPage(pageCategory.substringAfterLast('/'), accentColor, classic = classic) {
+            when (pageCategory) {
+            "System/Notifications & actions" -> Column {
+                SpartanQuickActionsSettings(accentColor, notificationAccessEnabled, onOpenNotificationSettings)
             }
             "Extras/Weather" -> WeatherSettingsContent(weatherOptions, weather, accentColor, onWeatherOptionsChange, onRefreshWeather)
-            "System" -> {
-                SettingsAction("Display", "Brightness, screen timeout, text size", accentColor) {
-                    openAndroidSettings(Settings.ACTION_DISPLAY_SETTINGS)
-                }
-                SettingsAction("Notifications & actions",
-                    if (notificationAccessEnabled) "Live tile notifications are on" else "Enable notification counts and previews for pinned apps",
-                    accentColor, onOpenNotificationSettings)
-                SettingsAction("Spartan Bar", "Status bar look and items", accentColor) { open("System/Spartan Bar") }
-                SettingsAction("Language", AppLanguage.options.firstOrNull { it.first == AppLanguage.current(context) }?.second ?: "Use system language", accentColor) { open("System/Language") }
-                SettingsAction("Battery", "Battery use and power saving", accentColor) {
-                    openAndroidSettings(Settings.ACTION_BATTERY_SAVER_SETTINGS)
-                }
-            }
             "System/Spartan Bar" -> SpartanBarSettings(accentColor)
+            "System/About" -> ClassicAboutContent { openAndroidSettings(Settings.ACTION_DEVICE_INFO_SETTINGS) }
             "System/Language" -> {
                 Text("Choose the language Spartan Launcher uses. This doesn't change your phone's language.",
                     color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 14.sp)
@@ -3257,15 +3932,6 @@ private fun LauncherSettingsScreen(
                         }
                     }
                 }
-            }
-            "Personalization" -> {
-                SettingsAction("Start", "Background, People tile", accentColor) { open("Personalization/Start") }
-                SettingsAction("Colors", accentOptions.firstOrNull { it.second == accentColor }?.first ?: "Custom color", accentColor) { open("Personalization/Colors") }
-                SettingsAction("Sounds", "Ringtones and notification sounds", accentColor) { openAndroidSettings(Settings.ACTION_SOUND_SETTINGS) }
-                SettingsAction("Lock screen", "Background, clock, Glance screen", accentColor) { open("Personalization/Lock screen") }
-                SettingsAction("TrueSight", "Face and fingerprint unlock, greeting, PIN", accentColor) { open("Personalization/TrueSight") }
-                SettingsAction("Themes", "Start layout style, glass tiles", accentColor) { open("Personalization/Themes") }
-                SettingsAction("Icon pack", IconPacks.installed(context).firstOrNull { it.packageName == IconPacks.current }?.label ?: "Default", accentColor) { open("Personalization/Icon pack") }
             }
             "Personalization/Icon pack" -> {
                 val packs = remember { IconPacks.installed(context) }
@@ -3291,12 +3957,7 @@ private fun LauncherSettingsScreen(
                 }
             }
             "Personalization/Themes" -> {
-                Text(
-                    text = "Start style",
-                    color = Color.White,
-                    fontFamily = MetroRegular,
-                    fontSize = 20.sp
-                )
+                SettingsSectionHeading("Launcher style")
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     StartStyle.entries.forEach { style ->
                         Row(Modifier.fillMaxWidth().metroTilt { onSelectStartStyle(style) }
@@ -3315,40 +3976,40 @@ private fun LauncherSettingsScreen(
                         }
                     }
                 }
-                if (startStyle == StartStyle.Windows10Mobile) {
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Glass tiles", color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp)
-                            Text("Acrylic blur behind Start tiles", color = SettingsSecondary,
-                                fontFamily = MetroRegular, fontSize = 14.sp)
-                        }
-                        MetroToggle(
-                            checked = glassEnabled,
-                            onCheckedChange = onGlassEnabledChange,
-                            colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = accentColor)
+            }
+            "Personalization/Start", "Personalization/Start & theme" -> {
+                if (classic) ClassicStartThemeTop(
+                    accentColor, accentName, wallpaperImage, wallpaperError,
+                    onPickAccent = { open("Personalization/Start & theme/Accents") },
+                    onChoosePhoto = { open("$pageCategory/Pictures") }, onRemovePhoto = onClearWallpaper
+                ) else {
+                Box(
+                    Modifier.wallpaperPreviewFrame(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (wallpaperImage != null) {
+                        Image(
+                            wallpaperImage, "Start wallpaper preview",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
                         )
+                    } else {
+                        Text("No wallpaper set", Modifier.padding(horizontal = 8.dp),
+                            color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 14.sp,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     }
                 }
-            }
-            "Personalization/Start" -> {
-                Text(
-                    text = "Background",
-                    color = Color.White,
-                    fontFamily = MetroRegular,
-                    fontSize = 20.sp
-                )
+                SettingsSectionHeading("Background")
                 SettingsAction(
                     title = "Choose a photo",
                     subtitle = "Use an image behind your Start tiles",
-                    accentColor = accentColor,
                     onClick = onOpenWallpaperPicker
                 )
                 BingWallpaperSettings()
-                if (hasWallpaper) {
+                if (wallpaperImage != null) {
                     SettingsAction(
                         title = "Remove wallpaper",
                         subtitle = "Return to the plain background",
-                        accentColor = accentColor,
                         onClick = onClearWallpaper
                     )
                 }
@@ -3360,12 +4021,56 @@ private fun LauncherSettingsScreen(
                         fontSize = 14.sp
                     )
                 }
-                Text(
-                    text = "People tile",
-                    color = Color.White,
-                    fontFamily = MetroRegular,
-                    fontSize = 20.sp
+                }
+                if (classic) ClassicShowMoreTiles(accentColor)
+                SettingsSectionHeading("Tiles", Modifier.padding(top = 12.dp))
+                val hasWallpaper = wallpaperImage != null
+                val displayMode = if (hasWallpaper) tileTransparencyMode else TileTransparencyMode.Off
+                TileLookPreview(wallpaperImage, displayMode, TileSpacings.current, accentColor,
+                    glass = displayMode == TileTransparencyMode.Windows10Mobile && glassEnabled)
+                // Plain names for what you see; the mode names stay internal.
+                val transparencyOptions = listOf(
+                    TileTransparencyMode.WindowsPhone81 to "Photo through tiles",
+                    TileTransparencyMode.Windows10Mobile to "See-through colour",
+                    TileTransparencyMode.Off to "Solid colour"
                 )
+                Text("Tile background", color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                SettingsPicker(
+                    transparencyOptions.map { it.second },
+                    transparencyOptions.indexOfFirst { it.first == displayMode },
+                    "Solid colour",
+                    enabled = hasWallpaper
+                ) { index ->
+                    onSelectTileTransparency(transparencyOptions[index].first)
+                }
+                Text(if (hasWallpaper) displayMode.subtitle else "Choose a background photo to show it through your tiles.",
+                    color = SettingsSecondary,
+                    fontFamily = MetroRegular, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                if (displayMode == TileTransparencyMode.Windows10Mobile) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Frosted glass", color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp)
+                            Text("Blur the photo behind see-through tiles", color = SettingsSecondary,
+                                fontFamily = MetroRegular, fontSize = 14.sp)
+                        }
+                        MetroToggle(
+                            checked = glassEnabled,
+                            onCheckedChange = onGlassEnabledChange,
+                            colors = androidx.compose.material3.SwitchDefaults.colors(checkedTrackColor = accentColor)
+                        )
+                    }
+                }
+                Text("Tile spacing", color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+                SettingsPicker(
+                    TileSpacing.entries.map { it.label },
+                    TileSpacing.entries.indexOf(TileSpacings.current),
+                    TileSpacing.Windows10Mobile.label
+                ) { index -> TileSpacings.save(context, TileSpacing.entries[index]) }
+                Text(TileSpacings.current.subtitle, color = SettingsSecondary,
+                    fontFamily = MetroRegular, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+                SettingsSectionHeading("People tile", Modifier.padding(top = 12.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     PeopleTileStyle.entries.forEach { style ->
                         val selected = PeopleTileStyles.current == style
@@ -3392,12 +4097,7 @@ private fun LauncherSettingsScreen(
                 }
             }
             "Personalization/Colors" -> {
-                Text(
-                    text = "Accent color",
-                    color = Color.White,
-                    fontFamily = MetroRegular,
-                    fontSize = 20.sp
-                )
+                SettingsSectionHeading("Accent color")
                 Text(accentOptions.firstOrNull { it.second == accentColor }?.first ?: "Custom color",
                     color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 16.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -3431,31 +4131,6 @@ private fun LauncherSettingsScreen(
                 SpartanLockSettings(onOpenTrueSight = { open("Personalization/TrueSight") })
             }
             "Personalization/TrueSight" -> TrueSightSettings()
-            else -> {
-                val actions = when (pageCategory) {
-                    "Devices" -> listOf(
-                        Triple("Bluetooth", "Connect and manage devices", Settings.ACTION_BLUETOOTH_SETTINGS),
-                        Triple("Camera permissions", "Choose which apps can use your camera", Settings.ACTION_APPLICATION_SETTINGS))
-                    "Network & wireless" -> listOf(
-                        Triple("Wi-Fi", "Available networks and connections", Settings.ACTION_WIFI_SETTINGS),
-                        Triple("Airplane mode & cellular", "Wireless and mobile network settings", Settings.ACTION_WIRELESS_SETTINGS))
-                    "Accounts" -> listOf(Triple("Your accounts", "Manage accounts and sync", Settings.ACTION_SYNC_SETTINGS))
-                    "Time & language" -> listOf(
-                        Triple("Date & time", "Time zone and automatic time", Settings.ACTION_DATE_SETTINGS),
-                        Triple("Language", "Region and display language", Settings.ACTION_LOCALE_SETTINGS),
-                        Triple("Keyboard", "Input methods and typing", Settings.ACTION_INPUT_METHOD_SETTINGS))
-                    "Ease of Access" -> listOf(Triple("Accessibility", "Text size, screen reader, and interaction", Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    "Privacy" -> listOf(
-                        Triple("Location", "Location access and services", Settings.ACTION_LOCATION_SOURCE_SETTINGS),
-                        Triple("App permissions", "Manage access to your personal information", Settings.ACTION_APPLICATION_SETTINGS))
-                    else -> listOf(
-                        Triple("Security", "Device security and protection", Settings.ACTION_SECURITY_SETTINGS),
-                        Triple("About your phone", "Device information and software updates", Settings.ACTION_DEVICE_INFO_SETTINGS))
-                }
-                actions.forEach { (title, subtitle, action) ->
-                    SettingsAction(title, subtitle, accentColor) { openAndroidSettings(action) }
-                }
-            }
             }
                 }
             }
@@ -3465,27 +4140,154 @@ private fun LauncherSettingsScreen(
 }
 }
 
+/** Small live sample of Start: a few tiles with the chosen background and spacing. */
+@Composable
+private fun TileLookPreview(
+    wallpaper: ImageBitmap?,
+    mode: TileTransparencyMode,
+    spacing: TileSpacing,
+    accent: Color,
+    glass: Boolean
+) {
+    Canvas(Modifier.padding(top = 4.dp).size(width = 180.dp, height = 120.dp)
+        .semantics { contentDescription = "Preview of Start tiles" }) {
+        val scale = size.width / 360.dp.toPx() // the sample is a half-size phone width
+        val side = spacing.sideDp.dp.toPx() * scale
+        val gap = spacing.gapDp.dp.toPx() * scale
+        val cell = (size.width - side * 2 - gap * 3) / 4f
+        // Medium, small, small / small, small, medium-ish rows: enough to read gaps and fill.
+        val tiles = listOf(
+            androidx.compose.ui.geometry.Rect(side, gap, side + cell * 2 + gap, gap + cell * 2 + gap),
+            androidx.compose.ui.geometry.Rect(side + (cell + gap) * 2, gap, side + (cell + gap) * 2 + cell, gap + cell),
+            androidx.compose.ui.geometry.Rect(side + (cell + gap) * 3, gap, side + (cell + gap) * 3 + cell, gap + cell),
+            androidx.compose.ui.geometry.Rect(side + (cell + gap) * 2, gap + cell + gap, side + (cell + gap) * 3 + cell, gap * 2 + cell * 2),
+            androidx.compose.ui.geometry.Rect(side, gap * 3 + cell * 2, side + (cell + gap) * 4 - gap, gap * 3 + cell * 3)
+        )
+        fun drawWallpaper() {
+            if (wallpaper == null) return
+            val s = maxOf(size.width / wallpaper.width, size.height / wallpaper.height)
+            val w = (size.width / s).toInt(); val h = (size.height / s).toInt()
+            drawImage(wallpaper, IntOffset((wallpaper.width - w) / 2, (wallpaper.height - h) / 2), IntSize(w, h),
+                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()))
+        }
+        drawRect(Color.Black)
+        when (mode) {
+            TileTransparencyMode.WindowsPhone81 -> {
+                val holes = androidx.compose.ui.graphics.Path().apply { tiles.forEach { addRect(it) } }
+                clipPath(holes) { drawWallpaper() }
+            }
+            TileTransparencyMode.Windows10Mobile -> {
+                drawWallpaper()
+                tiles.forEach { drawRect(accent.copy(alpha = if (glass) 0.55f else mode.tileAlpha), it.topLeft, it.size) }
+            }
+            TileTransparencyMode.Off -> {
+                drawWallpaper()
+                tiles.forEach { drawRect(accent, it.topLeft, it.size) }
+            }
+        }
+    }
+}
+
+/** Top of WP8.1's start+theme: the intro, the accent colour box, and the Start background photo. */
+@Composable
+private fun ClassicStartThemeTop(
+    accentColor: Color,
+    accentName: String,
+    wallpaperImage: ImageBitmap?,
+    wallpaperError: String?,
+    onPickAccent: () -> Unit,
+    onChoosePhoto: () -> Unit,
+    onRemovePhoto: () -> Unit
+) {
+    Text(buildAnnotatedString {
+        append("Change your Start background and ")
+        withStyle(androidx.compose.ui.text.SpanStyle(color = accentColor)) { append("accent colour") }
+        append(" to suit your mood today, this week or all month.")
+    }, color = Color.White, fontFamily = MetroRegular, fontSize = 17.sp, lineHeight = 22.sp)
+    Text("Accent colour", color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 14.sp,
+        modifier = Modifier.padding(top = 10.dp))
+    Row(Modifier.fillMaxWidth().height(44.dp).border(2.dp, Color.White)
+        .metroTilt(onClick = onPickAccent).semantics { contentDescription = "Accent colour, $accentName" }
+        .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(16.dp).background(accentColor))
+        Spacer(Modifier.width(10.dp))
+        Text(accentName.lowercase(), color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp)
+    }
+    Row(Modifier.padding(top = 18.dp)) {
+        Box(Modifier.size(width = 110.dp, height = 110.dp).background(Color(0xFF3A3A3A))) {
+            if (wallpaperImage != null) Image(wallpaperImage, "Start background",
+                Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Column(Modifier.padding(start = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Start background", color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 14.sp)
+            ClassicSettingsButton("choose photo", onClick = onChoosePhoto)
+            if (wallpaperImage != null) ClassicSettingsButton("remove", onClick = onRemovePhoto)
+        }
+    }
+    BingWallpaperSettings()
+    if (wallpaperError != null) Text(wallpaperError, color = Color(0xFFFFB4AB), fontFamily = MetroRegular, fontSize = 14.sp)
+}
+
+/** WP8.1's about page: the phone's name, model, carrier and software, then "more information". */
+@Composable
+private fun ClassicAboutContent(onMoreInformation: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lines = remember {
+        val name = runCatching { Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME) }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: android.os.Build.MODEL
+        val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+        listOfNotNull(
+            "Name: $name",
+            "Model: ${android.os.Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${android.os.Build.MODEL}",
+            CarrierName.current?.let { "Carrier: $it" },
+            "Software: Android ${android.os.Build.VERSION.RELEASE}",
+            version?.let { "Spartan Launcher: $it" }
+        )
+    }
+    // WP8.1 sizes from the reference: a 26sp grey heading over 17sp lines.
+    Text(L("Phone information").lowercase(), Modifier.padding(top = 10.dp).semantics { heading() },
+        color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 26.sp, lineHeight = 30.sp)
+    Column {
+        lines.forEach { Text(it, color = Color.White, fontFamily = MetroRegular, fontSize = 17.sp, lineHeight = 21.sp) }
+    }
+    ClassicSettingsButton("more information", Modifier.padding(top = 12.dp), onClick = onMoreInformation)
+}
+
+/** WP8.1's full-screen ACCENTS picker: four columns of plain squares on the dark picker grey. */
+@Composable
+private fun ClassicAccentGrid(options: List<Pair<String, Color>>, onSelect: (Color) -> Unit) {
+    Column(Modifier.fillMaxSize().background(Color(0xFF1F1F1F)).padding(horizontal = 20.dp)
+        .verticalScroll(rememberScrollState())) {
+        Text("ACCENTS", Modifier.padding(top = 13.dp, bottom = 48.dp), color = Color.White,
+            fontFamily = MetroRegular, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        options.chunked(4).forEach { row ->
+            Row(Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                row.forEach { (name, color) ->
+                    Box(Modifier.weight(1f).aspectRatio(1f).background(color)
+                        .semantics { contentDescription = name }.metroTilt { onSelect(color) })
+                }
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsAction(
     title: String,
     subtitle: String,
-    accentColor: Color,
     onClick: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .metroTilt(onClick = onClick)
-            .padding(vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth().metroTilt(onClick = onClick).padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, color = Color.White, fontFamily = MetroRegular, fontSize = 18.sp)
-        Text(
-            subtitle,
-            color = SettingsSecondary,
-            fontFamily = MetroRegular,
-            fontSize = 14.sp
-        )
+        SettingsActionGlyph(title, Modifier.size(16.dp), Color(0xFFB3B3B3))
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, color = Color.White, fontFamily = MetroRegular, fontSize = 16.sp)
+            Text(subtitle, color = SettingsSecondary, fontFamily = MetroRegular, fontSize = 13.sp)
+        }
     }
 }
 
@@ -3540,29 +4342,47 @@ private fun PinnedShortcutTileContent(
     animationsActive: Boolean,
     phone: String,
     email: String,
+    classic: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (pinnedShortcutSource(app.pinKey())?.first == ATLAS_PACKAGE) {
         AtlasWebTileContent(app, accentColor, tileSize, modifier)
         return
     }
-    val hasBack = tileSize != TileSize.Small && (phone.isNotBlank() || email.isNotBlank())
+    val peopleContact = pinnedShortcutSource(app.pinKey())?.first == "com.example.spartanpeople"
+    val namePanelPosition = remember(app.pinKey()) { Animatable(0f) }
+    LaunchedEffect(app.pinKey(), peopleContact, animationsActive) {
+        if (!peopleContact || !animationsActive) {
+            namePanelPosition.snapTo(0f)
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(kotlin.random.Random.nextLong(900L, 2_200L))
+            namePanelPosition.animateTo(
+                if (kotlin.random.Random.nextBoolean()) 0f else 1f,
+                if (classic) tween(WP_SLIDE_MILLIS, easing = WpSlideEasing)
+                else tween(kotlin.random.Random.nextInt(1_500, 2_700), easing = FastOutSlowInEasing)
+            )
+        }
+    }
+    val hasBack = !peopleContact && tileSize != TileSize.Small &&
+        (phone.isNotBlank() || email.isNotBlank())
     var back by remember(app.pinKey(), hasBack) { mutableStateOf(false) }
     val rotation = remember(app.pinKey()) { Animatable(0f) }
     LaunchedEffect(app.pinKey(), animationsActive, hasBack) {
         if (!animationsActive || !hasBack) return@LaunchedEffect
         delay(kotlin.random.Random.nextLong(4_500L, 7_000L))
+        // WP live tiles flip over their horizontal axis.
+        suspend fun flip(toBack: Boolean) = if (classic) rotation.wpTileFlip { back = toBack } else {
+            rotation.animateTo(90f, tween(420, easing = FastOutSlowInEasing))
+            back = toBack
+            rotation.snapTo(-90f)
+            rotation.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
+        }
         while (true) {
-            // WP live tiles flip over their horizontal axis
-            rotation.animateTo(90f, tween(420, easing = FastOutSlowInEasing))
-            back = true
-            rotation.snapTo(-90f)
-            rotation.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
+            flip(toBack = true)
             delay(4_500L)
-            rotation.animateTo(90f, tween(420, easing = FastOutSlowInEasing))
-            back = false
-            rotation.snapTo(-90f)
-            rotation.animateTo(0f, tween(420, easing = FastOutSlowInEasing))
+            flip(toBack = false)
             delay(kotlin.random.Random.nextLong(6_000L, 9_000L))
         }
     }
@@ -3573,53 +4393,120 @@ private fun PinnedShortcutTileContent(
         }
     ) {
         if (!back) {
-            Image(
-                bitmap = app.icon,
-                contentDescription = app.label,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            // The contact's name sits over a bottom gradient at every size,
-            // like a pinned contact on Windows 10 Mobile.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomStart)
-                    .background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+            if (peopleContact) {
+                BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+                    val panelHeight = maxHeight * .5f
+                    Canvas(Modifier.fillMaxSize()) {
+                        val widthPx = size.width.roundToInt().coerceAtLeast(1)
+                        val heightPx = size.height.roundToInt().coerceAtLeast(1)
+                        val photoTop = heightPx / 2
+                        val photoHeight = heightPx - photoTop
+                        val sourceWidth = app.icon.width
+                        val sourceHeight = app.icon.height
+                        val destinationAspect = widthPx.toFloat() / photoHeight.coerceAtLeast(1)
+                        var cropWidth = sourceWidth
+                        var cropHeight = sourceHeight
+                        var cropLeft = 0
+                        var cropTop = 0
+                        if (sourceWidth.toFloat() / sourceHeight > destinationAspect) {
+                            cropWidth = (sourceHeight * destinationAspect).roundToInt().coerceIn(1, sourceWidth)
+                            cropLeft = (sourceWidth - cropWidth) / 2
+                        } else {
+                            cropHeight = (sourceWidth / destinationAspect).roundToInt().coerceIn(1, sourceHeight)
+                            cropTop = (sourceHeight - cropHeight) / 2
+                        }
+                        drawRect(accentColor, size = androidx.compose.ui.geometry.Size(
+                            widthPx.toFloat(), heightPx.toFloat()))
+                        drawImage(
+                            image = app.icon,
+                            srcOffset = IntOffset(cropLeft, cropTop),
+                            srcSize = IntSize(cropWidth, cropHeight),
+                            dstOffset = IntOffset(0, photoTop),
+                            dstSize = IntSize(widthPx, photoHeight)
                         )
-                    )
-                    .padding(
-                        start = if (tileSize == TileSize.Small) 6.dp else 9.dp,
-                        end = if (tileSize == TileSize.Small) 6.dp else 9.dp,
-                        top = if (tileSize == TileSize.Small) 12.dp else 18.dp,
-                        bottom = if (tileSize == TileSize.Small) 5.dp else 7.dp
-                    )
-            ) {
-                // Shrink to fit so a full name survives even on a small tile.
-                var labelFontSize by remember(app.label, tileSize) {
-                    mutableStateOf(
-                        when (tileSize) {
+                        val shadeTop = (photoTop * namePanelPosition.value).roundToInt()
+                        drawRect(
+                            color = accentColor,
+                            topLeft = Offset.Zero.copy(y = shadeTop.toFloat()),
+                            size = androidx.compose.ui.geometry.Size(widthPx.toFloat(), photoHeight.toFloat())
+                        )
+                    }
+                    Box(
+                        Modifier.fillMaxWidth().height(panelHeight)
+                            .offset(y = panelHeight * namePanelPosition.value)
+                    ) {
+                        var labelFontSize by remember(app.label, tileSize) {
+                            // "Me" is two letters, so it can fill the panel that long contact names need.
+                            val scale = if (pinnedShortcutSource(app.pinKey())?.second == "me") 1.5f else 1f
+                            mutableStateOf(when (tileSize) {
+                                TileSize.Small -> 10.sp
+                                TileSize.Medium -> 16.sp
+                                TileSize.Wide -> 18.sp
+                                TileSize.Large -> 20.sp
+                            } * scale)
+                        }
+                        Text(
+                            text = app.label,
+                            color = Color.White,
+                            fontFamily = MetroRegular,
+                            fontSize = labelFontSize,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { result ->
+                                if (result.hasVisualOverflow && labelFontSize.value > 8f) {
+                                    labelFontSize *= 0.92f
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.BottomStart)
+                                .padding(horizontal = if (tileSize == TileSize.Small) 6.dp else 9.dp,
+                                    vertical = if (tileSize == TileSize.Small) 5.dp else 8.dp)
+                        )
+                    }
+                }
+            } else {
+                Image(
+                    bitmap = app.icon,
+                    contentDescription = app.label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomStart)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                            )
+                        )
+                        .padding(
+                            start = if (tileSize == TileSize.Small) 6.dp else 9.dp,
+                            end = if (tileSize == TileSize.Small) 6.dp else 9.dp,
+                            top = if (tileSize == TileSize.Small) 12.dp else 18.dp,
+                            bottom = if (tileSize == TileSize.Small) 5.dp else 7.dp
+                        )
+                ) {
+                    var labelFontSize by remember(app.label, tileSize) {
+                        mutableStateOf(when (tileSize) {
                             TileSize.Small -> 10.sp
                             TileSize.Medium -> 13.sp
                             else -> 15.sp
+                        })
+                    }
+                    Text(
+                        text = app.label,
+                        color = Color.White,
+                        fontFamily = MetroRegular,
+                        fontSize = labelFontSize,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { result ->
+                            if (result.hasVisualOverflow && labelFontSize.value > 7f) {
+                                labelFontSize *= 0.92f
+                            }
                         }
                     )
                 }
-                Text(
-                    text = app.label,
-                    color = Color.White,
-                    fontFamily = MetroRegular,
-                    fontSize = labelFontSize,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { result ->
-                        if (result.hasVisualOverflow && labelFontSize.value > 7f) {
-                            labelFontSize *= 0.92f
-                        }
-                    }
-                )
             }
         } else {
             Column(
@@ -3683,6 +4570,8 @@ private fun PeopleTileContent(
     accentColor: Color,
     onWallpaper: Boolean = false,
     insideBorder: Boolean = false,
+    label: String? = null,
+    labelSize: androidx.compose.ui.unit.TextUnit = 13.sp,
     modifier: Modifier = Modifier
 ) {
     val photoContacts = remember(state.contacts) {
@@ -3699,13 +4588,17 @@ private fun PeopleTileContent(
         val cellsPerPage = columns * rows
         // Stable ordering survives freshly decoded contact photos on resume.
         val shuffledContacts = remember(photoContacts) { photoContacts.sortedBy { it.id.hashCode() } }
-        if (photoContacts.isNotEmpty() && PeopleTileStyles.current == PeopleTileStyle.Windows10Mobile) {
-            Windows10PeopleCircles(animationsActive, photoContacts, maxWidth, maxHeight, insideBorder)
-        } else if (photoContacts.isNotEmpty()) {
-            ClassicPeopleMosaic(animationsActive, photoContacts, accentColor, maxWidth, maxHeight)
-        } else if (state.loading || state.error != null) {
+        // Too few photos (or none): contacts without one join as initials, so the tile is never blank.
+        val circleContacts = remember(state.contacts) {
+            if (photoContacts.size >= 3) photoContacts else photoContacts + state.contacts.filter { it.photo == null }
+        }
+        if (circleContacts.isNotEmpty() && PeopleTileStyles.current == PeopleTileStyle.Windows10Mobile) {
+            Windows10PeopleCircles(animationsActive, circleContacts, maxWidth, maxHeight, insideBorder, accentColor)
+        } else if (PeopleTileStyles.current == PeopleTileStyle.WindowsPhone && !state.loading && state.error == null) {
+            ClassicPeopleMosaic(animationsActive, state.contacts, accentColor, maxWidth, maxHeight, onWallpaper)
+        } else if (!state.loading && state.error != null) {
             Text(
-                text = if (state.loading) "Loading people..." else state.error.orEmpty(),
+                text = state.error,
                 color = Color.White,
                 fontFamily = MetroRegular,
                 fontSize = 14.sp,
@@ -3716,19 +4609,16 @@ private fun PeopleTileContent(
                     .padding(horizontal = 12.dp)
             )
         }
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 5.dp, bottom = 4.dp)
-        ) {
-            Text(
-                text = "People",
-                color = Color.White,
-                fontFamily = MetroRegular,
-                fontSize = 12.sp,
-                maxLines = 1
-            )
-        }
+        // WP8.1 and W10M both keep the tile name bottom-left over the faces.
+        if (label != null) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(34.dp).background(
+            androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f)))))
+        if (label != null) Text(
+            label, color = Color.White, fontFamily = MetroRegular, fontSize = labelSize, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = androidx.compose.ui.text.TextStyle(shadow = androidx.compose.ui.graphics.Shadow(
+                Color.Black.copy(alpha = 0.6f), blurRadius = 4f)),
+            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp)
+        )
     }
 }
 
@@ -3738,7 +4628,8 @@ private fun Windows10PeopleCircles(
     photos: List<PeopleTileContact>,
     width: androidx.compose.ui.unit.Dp,
     height: androidx.compose.ui.unit.Dp,
-    insideBorder: Boolean
+    insideBorder: Boolean,
+    accent: Color
 ) {
     val (columns, rows) = peopleCircleGrid(width.value, height.value)
     if (columns == 1 && rows == 1) { SmallPeopleOrbit(animationsActive, photos, width, height); return }
@@ -3759,17 +4650,11 @@ private fun Windows10PeopleCircles(
     var rowExtraSlot by remember(rows) { mutableStateOf(List(rows) { 0 }) }
     var colExtraFace by remember(columns) { mutableStateOf(List(columns) { -3 }) }
     var colExtraSlot by remember(columns) { mutableStateOf(List(columns) { 0 }) }
-    var diagDx by remember { mutableIntStateOf(1) }
-    var diagDy by remember { mutableIntStateOf(1) }
-    var diagShift by remember { mutableStateOf(0f) }
-    var diagIncoming by remember { mutableStateOf(emptyList<Triple<Int, Int, Int>>()) }
     LaunchedEffect(photoIds, animationsActive, columns, rows) {
         rowShift = List(rows) { 0f }
         colShift = List(columns) { 0f }
         rowExtraFace = List(rows) { -3 }
         colExtraFace = List(columns) { -3 }
-        diagShift = 0f
-        diagIncoming = emptyList()
         if (photos.isEmpty() || !animationsActive) return@LaunchedEffect
         var cursor = columns * rows
         fun fresh(): Int {
@@ -3827,38 +4712,6 @@ private fun Windows10PeopleCircles(
                     colExtraFace = colExtraFace.toMutableList().also { it[col] = -3 }
                 }
             }
-            else -> {
-                val dx = if (kotlin.random.Random.nextBoolean()) 1 else -1
-                val dy = if (kotlin.random.Random.nextBoolean()) 1 else -1
-                diagDx = dx
-                diagDy = dy
-                repeat(spins) {
-                    val incoming = buildList {
-                        for (r in 0 until rows) for (c in 0 until columns) {
-                            val srcRow = r - dy
-                            val srcCol = c - dx
-                            if (srcRow !in 0 until rows || srcCol !in 0 until columns) add(Triple(r, c, fresh()))
-                        }
-                    }
-                    val travel = Animatable(0f)
-                    diagIncoming = incoming
-                    diagShift = 0f
-                    travel.animateTo(1f, tween(900, easing = androidx.compose.animation.core.CubicBezierEasing(0.45f, 0f, 0.15f, 1f))) {
-                        diagShift = value
-                    }
-                    val arrived = incoming.associate { (r, c, face) -> (r to c) to face }
-                    lines = List(rows) { r ->
-                        List(columns) { c ->
-                            val srcRow = r - dy
-                            val srcCol = c - dx
-                            if (srcRow in 0 until rows && srcCol in 0 until columns) lines[srcRow][srcCol]
-                            else arrived.getValue(r to c)
-                        }
-                    }
-                    diagShift = 0f
-                    diagIncoming = emptyList()
-                }
-            }
             }
             delay(kotlin.random.Random.nextLong(1_400L, 3_200L))
         }
@@ -3867,8 +4720,12 @@ private fun Windows10PeopleCircles(
     val edge = if (insideBorder) 3.dp else 0.dp
     val frameWidth = width - edge * 2
     val frameHeight = height - edge * 2
-    val pitch = if (square) minOf(frameWidth, frameHeight) / 2.35f
-        else minOf((frameWidth - 4.dp) / columns, (frameHeight - 4.dp) / rows)
+    val wide = columns == 5 && rows == 3
+    val pitch = when {
+        square -> minOf(frameWidth, frameHeight) / 2.35f
+        wide -> (frameWidth - 4.dp) / columns
+        else -> minOf((frameWidth - 4.dp) / columns, (frameHeight - 4.dp) / rows)
+    }
     val circle = pitch * 0.92f
     val originX = (frameWidth - (pitch * (columns - 1) + circle)) / 2
     val originY = (frameHeight - (pitch * (rows - 1) + circle)) / 2
@@ -3877,29 +4734,26 @@ private fun Windows10PeopleCircles(
             val moved = rowShift[row]
             repeat(columns) { col ->
                 val dropped = colShift[col]
-                val slide = diagShift
                 PeopleCircleFace(
-                    photos, lines[row][col],
+                    accent, photos, lines[row][col], (moved + dropped) * 360f,
                     Modifier
                         .offset(
-                            x = originX + pitch * (col + moved + diagDx * slide),
-                            y = originY + pitch * (row + dropped + diagDy * slide)
+                            x = originX + pitch * (col + moved),
+                            y = originY + pitch * (row + dropped)
                         )
                         .size(circle)
-                        .graphicsLayer { rotationZ = (moved - dropped + diagDx * slide) * 360f }
                 )
             }
             val extra = rowExtraFace[row]
             if (extra != -3) {
                 PeopleCircleFace(
-                    photos, extra,
+                    accent, photos, extra, moved * 360f,
                     Modifier
                         .offset(
                             x = originX + pitch * (rowExtraSlot[row] + moved),
                             y = originY + pitch * row
                         )
                         .size(circle)
-                        .graphicsLayer { rotationZ = moved * 360f }
                 )
             }
         }
@@ -3908,38 +4762,44 @@ private fun Windows10PeopleCircles(
             if (extra != -3) {
                 val dropped = colShift[col]
                 PeopleCircleFace(
-                    photos, extra,
+                    accent, photos, extra, dropped * 360f,
                     Modifier
                         .offset(
                             x = originX + pitch * col,
                             y = originY + pitch * (colExtraSlot[col] + dropped)
                         )
                         .size(circle)
-                        .graphicsLayer { rotationZ = -dropped * 360f }
                 )
             }
-        }
-        diagIncoming.forEach { (entryRow, entryCol, face) ->
-            PeopleCircleFace(
-                photos, face,
-                Modifier
-                    .offset(
-                        x = originX + pitch * (entryCol - diagDx + diagDx * diagShift),
-                        y = originY + pitch * (entryRow - diagDy + diagDy * diagShift)
-                    )
-                    .size(circle)
-                    .graphicsLayer { rotationZ = diagDx * diagShift * 360f }
-            )
         }
     }
 }
 
 @Composable
-private fun PeopleCircleFace(photos: List<PeopleTileContact>, index: Int, modifier: Modifier) {
-    val dot = if (index <= -10) floatArrayOf(0.10f, 0.18f, 0.26f, 0.34f)[(-10 - index) % 4] else 0f
-    Box(modifier.clip(CircleShape).then(if (dot > 0f) Modifier.background(Color.White.copy(alpha = dot)) else Modifier)) {
+private fun PeopleCircleFace(accent: Color, photos: List<PeopleTileContact>, index: Int, rollDegrees: Float, modifier: Modifier) {
+    val blankAlpha = if (index <= -10) floatArrayOf(0.10f, 0.18f, 0.26f, 0.34f)[(-10 - index) % 4] else 0f
+    val contact = photos.getOrNull(index)
+    Box(
+        modifier.clip(CircleShape).then(
+            if (blankAlpha > 0f) Modifier.background(Color.White.copy(alpha = blankAlpha))
+            else if (contact != null && contact.photo == null) Modifier.background(accent) else Modifier
+        ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (contact != null && contact.photo == null) {
+            BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(peopleInitials(contact.name), color = Color.White, fontFamily = MetroRegular,
+                    fontSize = (maxWidth.value * 0.36f).sp, maxLines = 1,
+                    modifier = Modifier.graphicsLayer { rotationZ = rollDegrees })
+            }
+        }
         photos.getOrNull(index)?.photo?.let { photo ->
-            Image(photo, photos[index].name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Image(
+                photo,
+                photos[index].name,
+                Modifier.fillMaxSize().graphicsLayer { rotationZ = rollDegrees },
+                contentScale = ContentScale.Crop
+            )
         }
     }
 }
@@ -4021,11 +4881,15 @@ private fun ContactMosaicCell(
 
 private val peopleWallpaperShade = floatArrayOf(0.05f, 0.2f, 0.38f, 0.55f, 0.72f)
 
-private fun randomPeopleAccentShade(accentColor: Color): Color =
+internal fun peopleInitials(name: String): String =
+    name.split(' ').filter { it.isNotBlank() }.take(2).joinToString("") { it.take(1) }.uppercase()
+
+internal fun randomPeopleAccentShade(accentColor: Color): Color =
     androidx.compose.ui.graphics.lerp(
         Color.Black,
         accentColor,
-        0.4f + kotlin.random.Random.nextFloat() * 0.6f
+        // WP8.1 empty cells stay recognisably accent; deeper shades read as holes.
+        0.72f + kotlin.random.Random.nextFloat() * 0.28f
     ).copy(alpha = accentColor.alpha)
 
 @Composable
@@ -4053,12 +4917,8 @@ internal fun PhotosTileContent(
                 .padding(14.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            Text(
-                text = when {
-                    state.loading -> "Loading photos..."
-                    state.error != null -> state.error
-                    else -> "No recent photos"
-                },
+            if (!state.loading) Text( // No "loading" text: the tile just waits a moment.
+                text = state.error ?: "No recent photos",
                 color = Color.White,
                 fontFamily = MetroRegular,
                 fontSize = 16.sp,
@@ -4219,6 +5079,7 @@ private fun AppListFlyoutMenu(
 @OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun AllAppsScreen(
+    motionState: LauncherMotionState,
     backgroundShade: State<Float>,
     onJumpListChange: (Boolean) -> Unit,
     homeEntryCount: Int,
@@ -4238,16 +5099,30 @@ private fun AllAppsScreen(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    val appGroups = remember(apps, query) {
+    // Sorting and sectioning ~400 labels is collator/ICU work: off the main thread, keeping
+    // the previous groups on screen until the new ones are ready.
+    val appGroups by androidx.compose.runtime.produceState(emptyMap<String, List<LauncherApp>>(), apps, query) {
+        value = withContext(Dispatchers.Default) {
         val collator = appListCollator()
-        val grouped = apps.distinctBy { it.pinKey() }
+        val filtered = apps.distinctBy { it.pinKey() }
             .filter { matchesAppSearch(it.label, query) }
             .sortedWith { left, right ->
                 collator.compare(left.label.trim(), right.label.trim()).takeIf { it != 0 }
                     ?: left.pinKey().compareTo(right.pinKey())
             }
+        val now = System.currentTimeMillis()
+        val recentApps = filtered.filter {
+            !it.isSystemApp && it.installedAt in (now - 30L * 24 * 60 * 60 * 1000)..now &&
+                it.pinKey() != BUILTIN_WEATHER_KEY
+        }.distinctBy { it.packageName }.sortedByDescending { it.installedAt }.take(5)
+        val recentPackages = recentApps.mapTo(mutableSetOf()) { it.packageName }
+        val grouped = filtered.filterNot { it.packageName in recentPackages }
             .groupBy { appListSection(it.label) }
-        orderedAppSections(grouped.keys).associateWith { grouped.getValue(it) }
+        buildMap {
+            if (recentApps.isNotEmpty()) put(RECENTLY_ADDED_SECTION, recentApps)
+            orderedAppSections(grouped.keys).forEach { section -> put(section, grouped.getValue(section)) }
+        }
+        }
     }
     val groupStartIndices = remember(appGroups) {
         appListSectionStarts(appGroups.map { (section, apps) -> section to apps.size })
@@ -4290,13 +5165,7 @@ private fun AllAppsScreen(
     BackHandler(enabled = wp81List && wp81SearchOpen && query.isEmpty() && !showJumpList) {
         focusManager.clearFocus(); wp81SearchOpen = false
     }
-    val searchHintColor = MetroTheme.colors.subtle
-    val motion = rememberMetroMotion(
-        isExiting,
-        ready = apps.isNotEmpty() && !appsLoading,
-        entranceDelayMillis = 90
-    )
-    val currentExiting by rememberUpdatedState(isExiting)
+    val searchHintColor = KvadrantTheme.colors.subtle
     // The launch dive tips around the tapped row, same as tiles on Start.
     var listPivot by remember { mutableStateOf(Offset(0.5f, 0.4f)) }
     var pageWindowPos by remember { mutableStateOf(Offset.Zero) }
@@ -4308,7 +5177,10 @@ private fun AllAppsScreen(
                 pageWindowPos = it.positionInWindow()
                 pageSize = it.size
             }
-            .metroSwivel(listPivot, exiting = { currentExiting }) { motion.value }
+            .then(if (!wp81List) Modifier.metroSwivel(
+                listPivot,
+                phase = { motionState.phase }
+            ) { motionState.progress.value } else Modifier)
     ) {
         // SpartanBar is an overlay: push the list below whatever it currently
         // shows (bar alone, or bar + call/live strip), following it smoothly.
@@ -4325,17 +5197,21 @@ private fun AllAppsScreen(
             },
             tween(220, easing = FastOutSlowInEasing), label = "barInset"
         )
-        Column(Modifier.fillMaxSize().imePadding().padding(top = barExtra)) {
+        // W10M frosts the list under the letter grid (no-op before Android 12).
+        val jumpBlur by androidx.compose.animation.core.animateDpAsState(
+            if (showJumpList && !wp81List) 14.dp else 0.dp, tween(200), label = "jumpBlur")
+        Column(Modifier.fillMaxSize().imePadding().padding(top = barExtra)
+            .then(if (jumpBlur > 0.dp) Modifier.blur(jumpBlur) else Modifier)) {
         if (!wp81List || wp81SearchOpen || query.isNotEmpty()) BasicTextField(
             value = query,
             onValueChange = onQueryChange,
             singleLine = true,
             textStyle = androidx.compose.ui.text.TextStyle(
-                color = MetroTheme.colors.fg,
+                color = KvadrantTheme.colors.foreground,
                 fontFamily = MetroRegular,
                 fontSize = 17.sp
             ),
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(MetroTheme.colors.accent),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(KvadrantTheme.colors.accent),
             modifier = Modifier
                 .fillMaxWidth()
                 .focusRequester(searchFocus)
@@ -4402,11 +5278,7 @@ private fun AllAppsScreen(
             }
         )
             if (appsLoading && apps.isEmpty()) {
-                MetroAppsLoading(
-                    accent = accentColor,
-                    phoneDots = startStyle == StartStyle.WindowsPhone81,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
+                Spacer(Modifier.weight(1f)) // The list fills in quietly; no loading screen.
             } else {
                 Box(Modifier.weight(1f)) {
                     LazyColumn(
@@ -4418,40 +5290,57 @@ private fun AllAppsScreen(
                     ) {
                         appGroups.forEach { (section, sectionApps) ->
                             stickyHeader(key = "group-$section") {
-                                Box(Modifier.fillMaxWidth()
-                                    .appListHeaderBackground(
-                                        wallpaper = wallpaperImage.takeIf { startStyle == StartStyle.Windows10Mobile },
-                                        rootSize = wallpaperRootSize,
-                                        backgroundColor = MetroTheme.colors.bg,
-                                        shade = backgroundShade
+                                if (section == RECENTLY_ADDED_SECTION) {
+                                    Text(
+                                        if (wp81List) section.lowercase(Locale.ROOT) else section,
+                                        Modifier.fillMaxWidth()
+                                            .then(if (wp81List) Modifier.classicFeather(motionState) else Modifier)
+                                            .appListHeaderBackground(
+                                                wallpaper = wallpaperImage.takeIf { startStyle == StartStyle.Windows10Mobile },
+                                                rootSize = wallpaperRootSize,
+                                                backgroundColor = KvadrantTheme.colors.background,
+                                                shade = backgroundShade
+                                            )
+                                            .padding(start = listGutter, top = 12.dp, bottom = 6.dp),
+                                        color = Color.White,
+                                        fontFamily = MetroRegular,
+                                        fontWeight = FontWeight.Light,
+                                        fontSize = 22.sp
                                     )
-                                    .padding(start = listGutter,
-                                        top = if (startStyle == StartStyle.Windows10Mobile) 2.dp else 8.dp,
-                                        bottom = if (startStyle == StartStyle.Windows10Mobile) 5.dp else 6.dp)) {
-                                    val w10Header = startStyle == StartStyle.Windows10Mobile
-                                    Box(
-                                        // WP8.1: a solid accent square the size of the app icons, aligned with them.
-                                        // WP8.1: an accent-outlined square the size of the app icons.
-                                        (if (w10Header) Modifier.height(40.dp).width(48.dp) else Modifier.size(46.dp))
-                                            .then(if (w10Header) Modifier else Modifier.border(2.dp, accentColor))
-                                            .semantics { contentDescription = "Open alphabet picker at $section" }
-                                            .clickable(enabled = !isExiting) {
-                                                focusManager.clearFocus()
-                                                expandedMenuKey = null
-                                                showJumpList = true
-                                            },
-                                        // W10M: plain white capital, left-aligned, no box.
-                                        contentAlignment = if (w10Header) Alignment.CenterStart else Alignment.BottomStart
-                                    ) {
-                                        Text(
-                                            if (w10Header) section.uppercase(Locale.ROOT) else section.lowercase(Locale.ROOT),
-                                            color = if (w10Header) Color.White else accentColor,
-                                            fontFamily = MetroRegular,
-                                            fontSize = if (w10Header) 30.sp else 26.sp,
-                                            lineHeight = if (w10Header) 30.sp else 26.sp,
-                                            maxLines = 1,
-                                            modifier = if (w10Header) Modifier else Modifier.padding(start = 5.dp, bottom = 1.dp)
+                                } else {
+                                    Box(Modifier.fillMaxWidth()
+                                        .then(if (wp81List) Modifier.classicFeather(motionState) else Modifier)
+                                        .appListHeaderBackground(
+                                            wallpaper = wallpaperImage.takeIf { startStyle == StartStyle.Windows10Mobile },
+                                            rootSize = wallpaperRootSize,
+                                            backgroundColor = KvadrantTheme.colors.background,
+                                            shade = backgroundShade
                                         )
+                                        .padding(start = listGutter,
+                                            top = if (startStyle == StartStyle.Windows10Mobile) 2.dp else 8.dp,
+                                            bottom = if (startStyle == StartStyle.Windows10Mobile) 5.dp else 6.dp)) {
+                                        val w10Header = startStyle == StartStyle.Windows10Mobile
+                                        Box(
+                                            (if (w10Header) Modifier.height(40.dp).width(48.dp) else Modifier.size(46.dp))
+                                                .then(if (w10Header) Modifier else Modifier.border(2.dp, accentColor))
+                                                .semantics { contentDescription = "Open alphabet picker at $section" }
+                                                .clickable(enabled = !isExiting) {
+                                                    focusManager.clearFocus()
+                                                    expandedMenuKey = null
+                                                    showJumpList = true
+                                                },
+                                            contentAlignment = if (w10Header) Alignment.CenterStart else Alignment.BottomStart
+                                        ) {
+                                            Text(
+                                                if (w10Header) section.uppercase(Locale.ROOT) else section.lowercase(Locale.ROOT),
+                                                color = if (w10Header) Color.White else accentColor,
+                                                fontFamily = MetroRegular,
+                                                fontSize = if (w10Header) 30.sp else 26.sp,
+                                                lineHeight = if (w10Header) 30.sp else 26.sp,
+                                                maxLines = 1,
+                                                modifier = if (w10Header) Modifier else Modifier.padding(start = 5.dp, bottom = 1.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -4459,6 +5348,7 @@ private fun AllAppsScreen(
                                 var rowBounds by remember { mutableStateOf<android.graphics.Rect?>(null) }
                                 Box(
                                     Modifier.fillMaxWidth()
+                                        .then(if (wp81List) Modifier.classicFeather(motionState, app.pinKey()) else Modifier)
                                         .onGloballyPositioned { coords ->
                                             val bounds = coords.boundsInWindow()
                                             rowBounds = android.graphics.Rect(
@@ -4474,6 +5364,7 @@ private fun AllAppsScreen(
                                                 onClick = {
                                                     focusManager.clearFocus()
                                                     expandedMenuKey = null
+                                                    if (wp81List) motionState.tappedKey = app.pinKey()
                                                     rowBounds?.let { b ->
                                                         if (pageSize.width > 0 && pageSize.height > 0) {
                                                             listPivot = Offset(
@@ -4482,7 +5373,7 @@ private fun AllAppsScreen(
                                                             )
                                                         }
                                                     }
-                                                    onLaunch(app, rowBounds)
+                                                    onLaunch(app)
                                                 },
                                                 onLongClick = {
                                                     focusManager.clearFocus()
@@ -4500,7 +5391,7 @@ private fun AllAppsScreen(
                                             ),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (brand != null || kind == TileKind.Apps ||
+                                            if (brand != null || kind == TileKind.Apps || kind == TileKind.Music ||
                                                 (kind != TileKind.Messages && IconPacks.resolved(app.packageName, app.activityName) != null)) {
                                                 LauncherAppIcon(app, Modifier.size(32.dp), contentDescription = null)
                                             } else {
@@ -4510,7 +5401,7 @@ private fun AllAppsScreen(
                                         Spacer(Modifier.width(if (wp81List) 16.dp else 12.dp))
                                         Text(
                                             app.label,
-                                            color = if (wp81List) Color.White else MetroTheme.colors.fg,
+                                            color = if (wp81List) Color.White else KvadrantTheme.colors.foreground,
                                             fontFamily = MetroRegular,
                                             fontWeight = if (wp81List) FontWeight.Light else FontWeight.Normal,
                                             fontSize = if (wp81List) 24.sp else 18.sp,
@@ -4540,7 +5431,7 @@ private fun AllAppsScreen(
                     if (wp81List && !wp81SearchOpen && query.isEmpty()) {
                         // WP8.1: round outlined search button in the left gutter, beside the first heading.
                         Box(
-                            Modifier.padding(start = 10.dp, top = 12.dp).size(38.dp)
+                            Modifier.classicFeather(motionState).padding(start = 10.dp, top = 12.dp).size(38.dp)
                                 .border(2.dp, Color.White, CircleShape)
                                 .semantics { contentDescription = "Search apps" }
                                 .clickable(enabled = !isExiting) { wp81SearchOpen = true },
@@ -4559,7 +5450,7 @@ private fun AllAppsScreen(
                     if (appGroups.isEmpty()) {
                         Text(
                             if (query.isBlank()) "No apps found" else "No apps match “${query.trim()}”",
-                            color = MetroTheme.colors.subtle,
+                            color = KvadrantTheme.colors.subtle,
                             fontFamily = MetroRegular,
                             fontSize = 18.sp,
                             modifier = Modifier.padding(24.dp)
@@ -4568,23 +5459,32 @@ private fun AllAppsScreen(
                 }
             }
         }
+        val w10Picker = startStyle == StartStyle.Windows10Mobile
         androidx.compose.animation.AnimatedVisibility(
             visible = showJumpList,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(170)),
+            // WP8.1's rows do their own flip; the page itself neither fades nor waits.
+            enter = if (w10Picker) fadeIn(tween(200)) else EnterTransition.None,
+            exit = if (w10Picker) fadeOut(tween(170)) else ExitTransition.None,
             modifier = Modifier.fillMaxSize()
         ) {
-            val w10Picker = startStyle == StartStyle.Windows10Mobile
+            // Rows flip in (and away) top to bottom, 30 ms apart; the transition holds the picker until the last row is gone.
+            val rowFlips = List(7) { row ->
+                transition.animateFloat(
+                    transitionSpec = { tween(160, delayMillis = row * 30, easing = FastOutSlowInEasing) },
+                    label = "jumpRow$row"
+                ) { if (it == EnterExitState.Visible) 1f else 0f }
+            }
             MetroAlphabetPicker(
                 w10Style = w10Picker,
+                rowProgress = if (w10Picker) null else { row -> rowFlips[row].value },
                 // Tint fades; the letters scale in from 0.85 and back out.
                 gridModifier = Modifier.animateEnterExit(
                     enter = androidx.compose.animation.scaleIn(tween(220, easing = MetroEnterEasing), initialScale = 0.85f),
                     exit = androidx.compose.animation.scaleOut(tween(170, easing = FastOutSlowInEasing), targetScale = 0.85f)
                 ),
-                availableSections = groupStartIndices.keys,
+                availableSections = groupStartIndices.keys.filterNot { it == RECENTLY_ADDED_SECTION }.toSet(),
                 currentSection = groupStartIndices.entries.lastOrNull {
-                    it.value <= listState.firstVisibleItemIndex
+                    it.key != RECENTLY_ADDED_SECTION && it.value <= listState.firstVisibleItemIndex
                 }?.key,
                 accentColor = accentColor,
                 onSelect = { section ->

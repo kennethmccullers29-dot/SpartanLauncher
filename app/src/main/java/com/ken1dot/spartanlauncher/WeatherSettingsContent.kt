@@ -131,7 +131,7 @@ internal fun WeatherSettingsContent(
 @Composable
 private fun WeatherSettingsPreview() {
     val accent = Color(0xFF0078D7)
-    MetroSettingsPage("Weather", accent, {}) {
+    MetroSettingsPage("Weather", accent) {
         WeatherSettingsContent(WeatherPreferences(), WeatherTileState(), accent, {}, {})
     }
 }

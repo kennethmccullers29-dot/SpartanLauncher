@@ -29,7 +29,8 @@ internal enum class MetroSocialBrand(val color: Color) {
     Facebook(Color(0xFF1877F2)),
     Instagram(Color(0xFFC13584)),
     YouTube(Color(0xFFFF0000)),
-    Teams(Color(0xFF4B53BC));
+    Teams(Color(0xFF4B53BC)),
+    SpartanAtlas(Color(0xFF0078D4));
 
     val icon: ImageVector
         get() = when (this) {
@@ -39,6 +40,7 @@ internal enum class MetroSocialBrand(val color: Color) {
             Instagram -> MetroInstagram
             YouTube -> MetroYouTube
             Teams -> MetroTeams
+            SpartanAtlas -> MetroSpartanAtlas
         }
 }
 
@@ -52,6 +54,7 @@ internal fun metroSocialBrandFor(packageName: String, label: String): MetroSocia
         "com.instagram.android", "com.instagram.lite" -> MetroSocialBrand.Instagram
         "com.google.android.youtube" -> MetroSocialBrand.YouTube
         "com.microsoft.teams", "com.microsoft.teams2", "com.microsoft.skype.teams.ipphone" -> MetroSocialBrand.Teams
+        "com.example.spartanatlas" -> MetroSocialBrand.SpartanAtlas
         else -> when (label.trim().lowercase(Locale.ROOT)) {
             "discord" -> MetroSocialBrand.Discord
             "reddit" -> MetroSocialBrand.Reddit
@@ -74,6 +77,19 @@ internal fun MetroSocialIcon(
 }
 
 // Original Metro interpretations: one white glyph, transparent counters, no icon backplates.
+private val MetroSpartanAtlas by lazy {
+    // Same Edge-style "A" as Spartan Atlas's adaptive foreground (white, transparent counters).
+    ImageVector.Builder("MetroSpartanAtlas", 32.dp, 32.dp, 1120f, 1120f).apply {
+        addGroup(translationX = 60f, translationY = 60f)
+        addPath(
+            pathData = androidx.compose.ui.graphics.vector.addPathNodes(
+                "M60,520 C120,200 300,0 540,0 C800,0 960,200 960,470 L960,1000 L780,1000 L780,700 L360,700 L360,1000 L180,1000 L180,600 C180,450 260,330 400,262 C375,320 360,400 360,520 L780,520 L780,470 C780,300 680,190 520,190 C340,190 170,320 60,520 Z"
+            ),
+            fill = SolidColor(Color.White)
+        )
+        clearGroup()
+    }.build()
+}
 private val MetroDiscord by lazy {
     ImageVector.Builder("MetroDiscord", 32.dp, 32.dp, 32f, 32f).apply {
         path(fill = SolidColor(Color.White), pathFillType = PathFillType.EvenOdd) {

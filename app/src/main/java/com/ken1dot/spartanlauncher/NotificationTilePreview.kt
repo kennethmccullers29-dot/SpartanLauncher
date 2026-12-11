@@ -30,6 +30,21 @@ internal fun notificationTilePreview(
         ?: text(Notification.EXTRA_TEXT)
         ?: inbox
         ?: notification.tickerText?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+    val previewText = body ?: title ?: "New notification"
+    val messageHistory = messages.filter { !it.text.isNullOrBlank() }
+        .sortedBy { it.timestamp }
+        .map {
+            TilePreviewMessage(
+                sender = it.person?.name?.toString()?.trim()?.takeIf(String::isNotEmpty) ?: title,
+                text = it.text.toString().trim()
+            )
+        }.ifEmpty { listOf(TilePreviewMessage(title, previewText)) }
+
+    val avatar = try {
+        context?.let { notification.getLargeIcon()?.loadDrawable(it)?.toBitmap(96, 96) }
+    } catch (_: RuntimeException) {
+        null
+    }
 
     // A broken image must not prevent delivery of the text or badge.
     val image = try {
@@ -66,5 +81,5 @@ internal fun notificationTilePreview(
         null
     }
     if (title == null && body == null && image == null) return null
-    return TileNotificationPreview(title, body ?: title ?: "New notification", image)
+    return TileNotificationPreview(title, previewText, image, messageHistory, avatar)
 }
